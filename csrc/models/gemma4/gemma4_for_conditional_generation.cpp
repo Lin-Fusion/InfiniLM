@@ -1,5 +1,4 @@
 #include "gemma4_for_conditional_generation.hpp"
-#include "gemma4_media_probe.hpp"
 
 #include "../../cache/kv_cache.hpp"
 #include "../../engine/distributed/communication_group.hpp"
@@ -69,30 +68,28 @@ infinilm::runtime::Tensor Gemma4Model::forward(
     if (!images && input.audio_features.empty()) {
         return language_model_->forward(input, forward_context);
     }
-    if (images && (!vision_ || !input.visual_token_ranges || input.visual_token_ranges->size() != 2 * images)) {
+    if (images && (!vision_ || !input.image_position_ids || input.image_position_ids->size() != images || !input.visual_token_ranges || input.visual_token_ranges->size() != 2 * images)) {
         throw std::invalid_argument("Gemma4 vision needs a token range per image");
     }
-    auto packed = input;
+    std::vector<std::pair<size_t, infinilm::runtime::Tensor>> projected_features;
     auto &rt = forward_context.require_runtime();
     for (size_t i = 0; i < images; ++i) {
-        auto features = embed_vision_->forward(rt, vision_->forward(rt, input.pixel_values->at(i)));
-        sample_media_stage(rt, "vision_projector", features);
+        auto features = embed_vision_->forward(rt, vision_->forward(rt, input.pixel_values->at(i), input.image_position_ids->at(i)));
         auto start = input.visual_token_ranges->at(2 * i), end = input.visual_token_ranges->at(2 * i + 1);
         if (end < start || end - start != features->size(0)) {
             throw std::invalid_argument("Gemma4 image placeholder count mismatch");
         }
-        packed.multimodal_embeddings.emplace_back(start, features);
+        projected_features.emplace_back(start, features);
     }
     for (const auto &[start, mel] : input.audio_features) {
         if (!audio_) {
             throw std::invalid_argument("Gemma4 checkpoint has no audio encoder");
         }
         auto features = embed_audio_->forward(rt, audio_->forward(rt, mel));
-        sample_media_stage(rt, "audio_projector", features);
-        packed.multimodal_embeddings.emplace_back(start, features);
+        projected_features.emplace_back(start, features);
     }
-    std::sort(packed.multimodal_embeddings.begin(), packed.multimodal_embeddings.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
-    return language_model_->forward(packed, forward_context);
+    std::sort(projected_features.begin(), projected_features.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+    return language_model_->forward(input, forward_context, projected_features);
 }
 
 Gemma4ForConditionalGeneration::Gemma4ForConditionalGeneration(

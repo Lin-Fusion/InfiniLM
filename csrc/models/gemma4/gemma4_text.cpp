@@ -1,5 +1,4 @@
 #include "gemma4_text.hpp"
-#include "gemma4_media_probe.hpp"
 
 #include "../../engine/distributed/communication_group.hpp"
 #include "../../execution/submit.hpp"
@@ -289,7 +288,8 @@ infinilm::runtime::Tensor Gemma4TextModel::compute_per_layer_inputs_(
 
 infinilm::runtime::Tensor Gemma4TextModel::forward(
     const InfinilmModel::Input &input,
-    infinilm::global_state::ForwardContext &forward_context) const {
+    infinilm::global_state::ForwardContext &forward_context,
+    const std::vector<std::pair<size_t, infinilm::runtime::Tensor>> &projected_features) const {
     auto &runtime = forward_context.require_runtime();
     if (!input.input_ids.has_value() || !*input.input_ids) {
         throw std::invalid_argument("Gemma4TextModel requires input_ids");
@@ -305,7 +305,7 @@ infinilm::runtime::Tensor Gemma4TextModel::forward(
     inputs_embeds = scale_tensor(runtime, inputs_embeds, std::sqrt(static_cast<double>(parsed_config_.hidden_size)));
 
     size_t previous_end = 0;
-    for (const auto &[offset, features] : input.multimodal_embeddings) {
+    for (const auto &[offset, features] : projected_features) {
         const auto seq_len = inputs_embeds->size(1);
         if (inputs_embeds->size(0) != 1 || features->ndim() != 2
             || features->size(1) != parsed_config_.hidden_size || features->dtype() != inputs_embeds->dtype()
@@ -317,9 +317,6 @@ infinilm::runtime::Tensor Gemma4TextModel::forward(
         previous_end = offset + features->size(0);
     }
 
-    if (!input.multimodal_embeddings.empty()) {
-        sample_media_stage(runtime, "merged", inputs_embeds);
-    }
     std::optional<infinilm::runtime::Tensor> per_layer_inputs;
     if (parsed_config_.hidden_size_per_layer_input > 0) {
         per_layer_inputs = compute_per_layer_inputs_(runtime, input_ids, inputs_embeds);

@@ -1,7 +1,6 @@
 #include "gemma4_vision.hpp"
 #include "../../execution/submit.hpp"
 #include "gemma4_media_ops.hpp"
-#include "gemma4_media_probe.hpp"
 #include <base/add.h>
 #include <base/cast.h>
 #include <base/clamp.h>
@@ -19,9 +18,6 @@ namespace infinilm::models::gemma4 {
 using runtime::DataType;
 using runtime::Runtime;
 using runtime::Tensor;
-#ifdef INFINILM_HAS_METAX_ROPE
-extern "C" int gemma4_patch_coordinates(void *, void *, size_t, size_t, void *);
-#endif
 
 using namespace media_ops;
 namespace {
@@ -42,9 +38,9 @@ Tensor Gemma4MediaProjector::forward(Runtime &rt, const Tensor &input) const {
     return gemm(rt, norm_.forward(rt, input), weight_->permute({1, 0}));
 }
 
-Tensor Gemma4VisionEncoder::forward(Runtime &rt, const Tensor &grid) const {
+Tensor Gemma4VisionEncoder::forward(Runtime &rt, const Tensor &grid, const Tensor &positions) const {
     const auto &v = cfg_;
-    if (rt.device().type() != runtime::Device::Type::kMetax || grid->device() != rt.device() || grid->ndim() != 3 || grid->size(2) != 3 * v.patch * v.patch || !grid->size(0) || !grid->size(1) || grid->size(0) % v.pool || grid->size(1) % v.pool || grid->size(0) > v.positions || grid->size(1) > v.positions) {
+    if (grid->device() != rt.device() || grid->ndim() != 3 || grid->size(2) != 3 * v.patch * v.patch || !grid->size(0) || !grid->size(1) || grid->size(0) % v.pool || grid->size(1) % v.pool || grid->size(0) > v.positions || grid->size(1) > v.positions) {
         throw std::invalid_argument("Invalid Gemma4 vision patch grid or device");
     }
     const auto rows = grid->size(0), cols = grid->size(1), count = rows * cols;
@@ -55,15 +51,11 @@ Tensor Gemma4VisionEncoder::forward(Runtime &rt, const Tensor &grid) const {
     auto half = Tensor::empty(rt, {1}, dtype);
     run<infini::ops::Fill>(rt, half, -0.5, half);
     auto hidden = gemm(rt, multiply(rt, add(rt, pixels, half), 2.0), patch_weight->permute({1, 0}));
-    auto x = Tensor::empty(rt, {count}, DataType::kInt64);
-    auto y = Tensor::empty(rt, {count}, DataType::kInt64);
-#ifdef INFINILM_HAS_METAX_ROPE
-    if (gemma4_patch_coordinates(x->data(), y->data(), count, cols, rt.stream())) {
-        throw std::runtime_error("Gemma4 patch position initialization failed");
+    if (!positions || positions->device() != rt.device() || positions->dtype() != DataType::kInt64 || positions->shape() != runtime::Shape{2, count} || !positions->is_contiguous()) {
+        throw std::invalid_argument("Invalid Gemma4 patch coordinates");
     }
-#else
-    throw std::runtime_error("Gemma4 vision requires the MetaX device kernels");
-#endif
+    auto x = positions->narrow({{0, 0, 1}})->squeeze(0);
+    auto y = positions->narrow({{0, 1, 1}})->squeeze(0);
     auto table = weight("patch_embedder.position_embedding_table");
     auto embed = [&](const Tensor &axis, size_t n) {
         auto out = Tensor::empty(rt, {count, v.hidden}, dtype);
@@ -71,7 +63,6 @@ Tensor Gemma4VisionEncoder::forward(Runtime &rt, const Tensor &grid) const {
         return out;
     };
     hidden = add(rt, hidden, add(rt, embed(x, 0), embed(y, 1)));
-    sample_media_stage(rt, "vision_patch", hidden);
     for (size_t i = 0; i < v.layers; ++i) {
         auto prefix = "encoder.layers." + std::to_string(i) + ".";
         auto norm = [&](const Tensor &values, const std::string &name) {
@@ -118,9 +109,6 @@ Tensor Gemma4VisionEncoder::forward(Runtime &rt, const Tensor &grid) const {
         run<infini::ops::Gelu>(rt, gate, std::string("tanh"), gate);
         auto product = multiply(rt, gate, linear(mlp_input, "mlp.up_proj"));
         hidden = add(rt, hidden, norm(linear(product, "mlp.down_proj"), "post_feedforward_layernorm"));
-        if (i == 0) {
-            sample_media_stage(rt, "vision_block", hidden);
-        }
     }
     const auto tokens = count / (v.pool * v.pool);
     if (v.pool > 1) {
@@ -138,7 +126,6 @@ Tensor Gemma4VisionEncoder::forward(Runtime &rt, const Tensor &grid) const {
         hidden = multiply(rt, add(rt, hidden, cast(rt, weight("std_bias"), DataType::kFloat32), -1.), cast(rt, weight("std_scale"), DataType::kFloat32));
     }
     hidden = cast(rt, hidden, dtype);
-    sample_media_stage(rt, "vision_encoder", hidden);
     return hidden;
 }
 } // namespace infinilm::models::gemma4

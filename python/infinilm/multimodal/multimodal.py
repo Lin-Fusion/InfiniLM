@@ -80,7 +80,9 @@ def resolve_multimodal_inputs(messages: Union[List[dict], dict]):
                 audios.append(source)
                 audio_urls.append(source)
             else:
-                raise ValueError(f"Unsupported content type: {item.get('type')}")
+                raise NotImplementedError(
+                    f"Unsupported content type: {item.get('type')}"
+                )
 
     return {
         "images": images,

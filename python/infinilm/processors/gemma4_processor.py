@@ -152,9 +152,6 @@ class Gemma4Processor(BasicLLMProcessor):
             raise ValueError(
                 "This configuration requires bidirectional vision attention"
             )
-        device = kwargs["device"]
-        if device.type != "metax":
-            raise ValueError("Gemma 4 media encoders require a MetaX device")
         if scheduler_output.prefix_hit_len:
             raise ValueError("Cached prefill of Gemma 4 media is unsupported")
         ids = list(request.prompt_token_ids)
@@ -167,6 +164,7 @@ class Gemma4Processor(BasicLLMProcessor):
                 patches = batch["pixel_values"]
                 positions = batch["image_position_ids"]
                 grids = []
+                coordinates = []
                 ranges = []
                 pool = self.config.vision_config.pooling_kernel_size
                 for span, image, xy in zip(matching, patches, positions, strict=True):
@@ -195,11 +193,15 @@ class Gemma4Processor(BasicLLMProcessor):
                     grids.append(
                         core.from_torch(image[:count].reshape(height, width, -1))
                     )
+                    coordinates.append(
+                        core.from_torch(xy.T.to(torch.int64).contiguous())
+                    )
                     ranges.extend([start, end])
                     ids[start:end] = [self.config.text_config.pad_token_id] * (
                         end - start
                     )
                 inputs["pixel_values"] = grids
+                inputs["image_position_ids"] = coordinates
                 inputs["visual_token_ranges"] = ranges
                 continue
             if self.config.audio_config is None or not getattr(

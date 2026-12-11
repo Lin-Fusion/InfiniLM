@@ -7,7 +7,7 @@ namespace infinilm::models::gemma4 {
 class Gemma4VisionEncoder : public weights::ModelWeights {
 public:
     Gemma4VisionEncoder(runtime::Runtime &, const Gemma4VisionConfig &, runtime::DataType);
-    runtime::Tensor forward(runtime::Runtime &, const runtime::Tensor &patch_grid) const;
+    runtime::Tensor forward(runtime::Runtime &, const runtime::Tensor &patch_grid, const runtime::Tensor &positions) const;
 
 private:
     Gemma4VisionConfig cfg_;

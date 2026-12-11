@@ -14,6 +14,8 @@
 
 namespace infinilm::models::gemma4 {
 
+runtime::Tensor audio_position_table(runtime::Runtime &, size_t positions, size_t dim, runtime::DataType dtype);
+
 class Gemma4RotaryEmbedding {
 public:
     Gemma4RotaryEmbedding(infinilm::runtime::Runtime &runtime, size_t head_dim, size_t max_len,

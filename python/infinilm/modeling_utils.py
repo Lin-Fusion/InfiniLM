@@ -305,13 +305,13 @@ def load_model_state_dict_by_file(
     embed_tokens_torch_unscaled = None
     remapper = _WEIGHT_REMAPPER.get(model_type)
     is_qwen35 = remapper in (_remap_qwen3_5, _remap_qwen3_5_moe)
-    is_gemma4 = remapper is _remap_gemma4
+    nested_language_head = remapper in _NESTED_LANGUAGE_HEAD_REMAPPERS
     is_baichuan2 = remapper is _remap_baichuan and _is_baichuan2(model.hf_config)
     tie_embedding_key = (
         "backbone.embeddings.weight"
         if remapper is _remap_mamba
         else "model.language_model.embed_tokens.weight"
-        if (is_qwen35 or is_gemma4)
+        if nested_language_head
         else "model.embed_tokens.weight"
     )
     # Ernie uses selected native reads through its single group iterator below.
@@ -327,10 +327,8 @@ def load_model_state_dict_by_file(
                 _remap_videonsa,
                 _remap_gpt2,
                 _remap_qwen3_next,
-                _remap_qwen3_5,
-                _remap_qwen3_5_moe,
                 _remap_kimi_k3,
-                _remap_gemma4,
+                *_NESTED_LANGUAGE_HEAD_REMAPPERS,
             )
             or (
                 remapper is _remap_baichuan
@@ -475,9 +473,7 @@ def load_model_state_dict_by_file(
                     if remapper in (
                         _remap_mamba,
                         _remap_gpt2,
-                        _remap_qwen3_5,
-                        _remap_qwen3_5_moe,
-                        _remap_gemma4,
+                        *_NESTED_LANGUAGE_HEAD_REMAPPERS,
                     ):
                         params = remapper(
                             params, config=model.hf_config, defer_tie=True
@@ -492,7 +488,7 @@ def load_model_state_dict_by_file(
         elif os.path.exists(os.path.join(model_path, "pytorch_model.bin")):
             params = _load_pytorch_bin(os.path.join(model_path, "pytorch_model.bin"))
             if remapper is not None:
-                if is_qwen35 or is_gemma4:
+                if nested_language_head:
                     params = remapper(params, config=model.hf_config, defer_tie=True)
                 else:
                     params = remapper(params, config=model.hf_config)
@@ -510,7 +506,7 @@ def load_model_state_dict_by_file(
         tqdm.write(f"Processing: {label}")
         embedding_key = (
             "model.embed_tokens.weight"
-            if is_bin and not (is_qwen35 or is_gemma4)
+            if is_bin and not nested_language_head
             else tie_embedding_key
         )
         if embedding_key in model_param:
@@ -1393,6 +1389,8 @@ def _remap_gemma4(state_dict, config=None, defer_tie: bool = False):
 
     return remapped
 
+
+_NESTED_LANGUAGE_HEAD_REMAPPERS = (_remap_qwen3_5, _remap_qwen3_5_moe, _remap_gemma4)
 
 _WEIGHT_REMAPPER = {
     "glm4": _remap_glm4,

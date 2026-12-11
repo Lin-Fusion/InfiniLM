@@ -99,8 +99,8 @@ public:
 
         std::optional<nsa::Snapshot> nsa_owner_snapshot;
 
-        /// Projected media features [tokens, hidden], with their offsets in the prefill row.
-        std::vector<std::pair<size_t, infinilm::runtime::Tensor>> multimodal_embeddings;
+        /// Per-image patch positions, organized by axis [2, patch_count].
+        std::optional<std::vector<infinilm::runtime::Tensor>> image_position_ids;
         /// Unpadded processor features [frames, mel_bins] and their prefill offsets.
         std::vector<std::pair<size_t, infinilm::runtime::Tensor>> audio_features;
 

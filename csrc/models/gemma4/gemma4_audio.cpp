@@ -1,6 +1,5 @@
 #include "gemma4_audio.hpp"
 #include "gemma4_media_ops.hpp"
-#include "gemma4_media_probe.hpp"
 #include <base/clamp.h>
 #include <base/convolution.h>
 #include <base/fill.h>
@@ -10,13 +9,11 @@
 #include <base/sigmoid.h>
 #include <base/silu.h>
 #include <base/softmax.h>
+#include <base/softplus.h>
 #include <cmath>
 
 namespace infinilm::models::gemma4 {
 using namespace media_ops;
-#ifdef INFINILM_HAS_METAX_ROPE
-extern "C" int gemma4_audio_query_scales(const void *, void *, size_t, void *);
-#endif
 namespace {
 Tensor filled(Runtime &rt, const runtime::Shape &shape, DataType dtype, double value) {
     auto out = Tensor::empty(rt, shape, dtype);
@@ -77,7 +74,7 @@ Tensor local_attention(Runtime &rt, const Gemma4AudioConfig &a, Tensor q, Tensor
 
 Tensor Gemma4AudioEncoder::forward(Runtime &rt, const Tensor &mel) const {
     const auto &a = cfg_;
-    if (mel->device() != rt.device() || rt.device().type() != runtime::Device::Type::kMetax || mel->ndim() != 2 || !mel->size(0) || !mel->size(1)) {
+    if (mel->device() != rt.device() || mel->ndim() != 2 || !mel->size(0) || !mel->size(1)) {
         throw std::invalid_argument("Invalid Gemma4 audio feature tensor");
     }
     auto w = [&](const std::string &name) { return local_weights_.at(name).tensor(); };
@@ -107,7 +104,6 @@ Tensor Gemma4AudioEncoder::forward(Runtime &rt, const Tensor &mel) const {
     }
     const size_t frames = hidden->size(1);
     hidden = gemm(rt, hidden->view({frames, proj->size(1)}), proj->permute({1, 0}));
-    sample_media_stage(rt, "audio_subsample", hidden);
     for (size_t i = 0; i < a.layers; ++i) {
         const std::string prefix = "layers." + std::to_string(i) + ".";
         auto weight = [&](const std::string &name) { return w(prefix + name); };
@@ -145,14 +141,9 @@ Tensor Gemma4AudioEncoder::forward(Runtime &rt, const Tensor &mel) const {
         attn_in = norm(attn_in, "norm_pre_attn");
         auto rel = gemm(rt, positions_, weight("self_attn.relative_k_proj.weight")->permute({1, 0}));
         auto per_dim = weight("self_attn.per_dim_scale");
-        auto scales = Tensor::empty(rt, per_dim->shape(), DataType::kFloat32);
-#ifdef INFINILM_HAS_METAX_ROPE
-        if (gemma4_audio_query_scales(per_dim->data(), scales->data(), per_dim->numel(), rt.stream())) {
-            throw std::runtime_error("Gemma4 audio query scaling failed");
-        }
-#else
-        throw std::runtime_error("Gemma4 audio query scaling unavailable");
-#endif
+        auto softplus = Tensor::empty(rt, per_dim->shape(), per_dim->dtype());
+        run<infini::ops::Softplus>(rt, per_dim, 1.0, 20.0, softplus);
+        auto scales = cast(rt, softplus, DataType::kFloat32);
         auto context = local_attention(rt, a, linear(attn_in, "self_attn.q_proj"), linear(attn_in, "self_attn.k_proj"), linear(attn_in, "self_attn.v_proj"), rel, scales);
         hidden = add(rt, hidden, norm(clip(linear(context, "self_attn.post")), "norm_post_attn"));
         auto glu = linear(norm(hidden, "lconv1d.pre_layer_norm", a.eps), "lconv1d.linear_start");
@@ -167,12 +158,8 @@ Tensor Gemma4AudioEncoder::forward(Runtime &rt, const Tensor &mel) const {
         run<infini::ops::Silu>(rt, x, x);
         hidden = add(rt, hidden, linear(x, "lconv1d.linear_end"));
         hidden = norm(clip(ff(hidden, "feed_forward2")), "norm_out");
-        if (i == 0) {
-            sample_media_stage(rt, "audio_block", hidden);
-        }
     }
     hidden = add(rt, gemm(rt, hidden, w("output_proj.weight")->permute({1, 0})), w("output_proj.bias"));
-    sample_media_stage(rt, "audio_encoder", hidden);
     return hidden;
 }
 } // namespace infinilm::models::gemma4

@@ -13,22 +13,12 @@
 
 namespace infinilm::models::gemma4 {
 
-#ifdef INFINILM_HAS_METAX_ROPE
-extern "C" int gemma4_audio_positions(void *, size_t, size_t, void *);
-#endif
 Gemma4AudioEncoder::Gemma4AudioEncoder(runtime::Runtime &rt, const Gemma4AudioConfig &a, runtime::DataType dtype) : cfg_(a) {
-    if (rt.device().type() != runtime::Device::Type::kMetax || dtype != runtime::DataType::kBFloat16) {
-        throw std::invalid_argument("Gemma4 audio requires MetaX BF16");
+    if (dtype != runtime::DataType::kBFloat16) {
+        throw std::invalid_argument("Gemma4 audio requires BF16");
     }
     const size_t p = (a.chunk + a.left + a.right) / 2 + 1;
-    positions_ = runtime::Tensor::empty_parameter(rt, {p, a.hidden}, dtype);
-#ifdef INFINILM_HAS_METAX_ROPE
-    if (gemma4_audio_positions(positions_->data(), p, a.hidden, rt.stream())) {
-        throw std::runtime_error("Gemma4 audio positions initialization failed");
-    }
-#else
-    throw std::runtime_error("Gemma4 audio position kernel unavailable");
-#endif
+    positions_ = audio_position_table(rt, p, a.hidden, dtype);
     auto bind = [&](const std::string &name, const runtime::Shape &shape) { bind_weight(name, weights::Weight(rt, shape, dtype)); };
     size_t in = 1;
     for (size_t i = 0; i < 2; ++i) {

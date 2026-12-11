@@ -93,7 +93,8 @@ public:
                     backends::AttentionBackend attention_backend);
 
     infinilm::runtime::Tensor forward(const InfinilmModel::Input &input,
-                                      infinilm::global_state::ForwardContext &forward_context) const;
+                                      infinilm::global_state::ForwardContext &forward_context,
+                                      const std::vector<std::pair<size_t, infinilm::runtime::Tensor>> &projected_features = {}) const;
 
 private:
     infinilm::runtime::Tensor compute_per_layer_inputs_(

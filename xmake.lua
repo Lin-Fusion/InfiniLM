@@ -81,17 +81,6 @@ if os.isdir(MUSA_ROOT .. "/include") then
     add_linkdirs(MUSA_ROOT .. "/lib", MUSA_ROOT .. "/lib64")
 end
 
--- Publish each DSO from the same filesystem. Existing processes retain the
--- complete old inode while newly started interpreters open the replacement.
-local function install_shared_library(target)
-    local dir = target:installdir()
-    os.mkdir(dir)
-    local destination = path.join(dir, path.filename(target:targetfile()))
-    local staged = destination .. "." .. path.filename(os.tmpfile())
-    os.cp(target:targetfile(), staged)
-    os.mv(staged, destination)
-end
-
 target("infinilm_runtime")
     set_default(false)
     set_kind("shared")
@@ -123,32 +112,13 @@ target("infinilm_runtime")
     add_files("csrc/execution/graph/graph.cc")
 
     set_installdir("python/infinilm/_lib")
-    on_install(install_shared_library)
+    on_install(function (target)
+        os.mkdir(target:installdir())
+        os.cp(target:targetfile(), target:installdir())
+    end)
 target_end()
 
-rule("maca.kernel")
-    set_extensions(".maca")
-    on_buildcmd_file(function (target, batchcmds, sourcefile, opt)
-        local sdk = os.getenv("MACA_PATH")
-        local object = target:objectfile(sourcefile)
-        table.insert(target:objectfiles(), object)
-        batchcmds:mkdir(path.directory(object))
-        batchcmds:vrunv(path.join(sdk, "mxgpu_llvm/bin/mxcc"), {"-x", "maca", "-O2", "-fPIC", "-std=c++17",
-            "-I" .. path.join(sdk, "tools/cu-bridge/include"), "-c", sourcefile, "-o", object})
-        batchcmds:add_depfiles(sourcefile)
-        batchcmds:set_depmtime(os.mtime(object))
-        batchcmds:set_depcache(target:dependfile(object))
-    end)
-rule_end()
-
 target("_infinilm")
-    if os.getenv("MACA_PATH") then
-        add_rules("maca.kernel")
-        add_files("csrc/models/gemma4/*.maca")
-        add_defines("INFINILM_HAS_METAX_ROPE")
-        add_linkdirs(path.join(os.getenv("MACA_PATH"), "lib"))
-        add_links("runtime_cu", "mcruntime")
-    end
     if PYBIND11_INCLUDE then
         add_includedirs(PYBIND11_INCLUDE)
         if PYTHON_INCLUDE_DIR then
@@ -178,7 +148,10 @@ target("_infinilm")
     add_files("csrc/**.cc|runtime/**.cc|execution/graph/graph.cc|execution/trace/op_trace.cc")
 
     set_installdir("python")
-    on_install(install_shared_library)
+    on_install(function (target)
+        os.mkdir(target:installdir())
+        os.cp(target:targetfile(), target:installdir())
+    end)
 
 target_end()
 
