@@ -81,6 +81,17 @@ if os.isdir(MUSA_ROOT .. "/include") then
     add_linkdirs(MUSA_ROOT .. "/lib", MUSA_ROOT .. "/lib64")
 end
 
+-- Publish each DSO from the same filesystem. Existing processes retain the
+-- complete old inode while newly started interpreters open the replacement.
+local function install_shared_library(target)
+    local dir = target:installdir()
+    os.mkdir(dir)
+    local destination = path.join(dir, path.filename(target:targetfile()))
+    local staged = destination .. "." .. path.filename(os.tmpfile())
+    os.cp(target:targetfile(), staged)
+    os.mv(staged, destination)
+end
+
 target("infinilm_runtime")
     set_default(false)
     set_kind("shared")
@@ -112,10 +123,7 @@ target("infinilm_runtime")
     add_files("csrc/execution/graph/graph.cc")
 
     set_installdir("python/infinilm/_lib")
-    on_install(function (target)
-        os.mkdir(target:installdir())
-        os.cp(target:targetfile(), target:installdir())
-    end)
+    on_install(install_shared_library)
 target_end()
 
 rule("maca.kernel")
@@ -170,10 +178,7 @@ target("_infinilm")
     add_files("csrc/**.cc|runtime/**.cc|execution/graph/graph.cc|execution/trace/op_trace.cc")
 
     set_installdir("python")
-    on_install(function (target)
-        os.mkdir(target:installdir())
-        os.cp(target:targetfile(), target:installdir())
-    end)
+    on_install(install_shared_library)
 
 target_end()
 

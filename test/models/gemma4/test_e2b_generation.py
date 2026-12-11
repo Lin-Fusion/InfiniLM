@@ -32,7 +32,7 @@ PROMPTS = [
 ]
 
 
-def cases(directory):
+def cases(directory, extended=False):
     for prompt in PROMPTS:
         yield [{"type": "text", "text": prompt}]
     for i, size in enumerate(((96, 64), (160, 128))):
@@ -41,7 +41,7 @@ def cases(directory):
         yield [
             {"type": "image", "path": str(directory / f"{i}.png")} for i in range(count)
         ] + [{"type": "text", "text": "Name the colors."}]
-    for length in (8000, 24000):
+    for length in (8000, 24000, 128000) if extended else (8000, 24000):
         path = directory / f"{length}.wav"
         with wave.open(str(path), "wb") as f:
             f.setparams((1, 2, 16000, 0, "NONE", ""))
@@ -60,6 +60,7 @@ def run(args):
     args.results.parent.mkdir(parents=True, exist_ok=True)
     media = args.results.parent / "gemma4-media"
     media.mkdir(exist_ok=True)
+    expected = None if args.reference else json.loads(args.results.read_text())
     if args.reference:
         import torch
         from transformers import AutoProcessor, Gemma4ForConditionalGeneration
@@ -93,12 +94,13 @@ def run(args):
             max_cache_len=4096,
             temperature=0.0,
             top_k=1,
-            max_tokens=4,
+            max_tokens=args.max_new_tokens,
         )
-        expected = json.loads(args.results.read_text())
+
     try:
         records = []
-        for idx, content in enumerate(cases(media)):
+        failures = []
+        for idx, content in enumerate(cases(media, args.extended)):
             if args.cases is not None and idx not in args.cases:
                 continue
             if args.reference:
@@ -127,7 +129,9 @@ def run(args):
                     ).to(model.device)
                 ids = inputs.input_ids[0].tolist()
                 with torch.inference_mode():
-                    output = model.generate(**inputs, do_sample=False, max_new_tokens=4)
+                    output = model.generate(
+                        **inputs, do_sample=False, max_new_tokens=args.max_new_tokens
+                    )
                 generated = output[0, len(ids) :].tolist()
             else:
                 items = [
@@ -146,9 +150,23 @@ def run(args):
             records.append(record)
             print(idx, generated, flush=True)
             if not args.reference:
-                assert record == expected[idx], (
-                    f"case {idx}: input match {ids == expected[idx]['input_ids']}, expected {expected[idx]['generated_ids']}, got {generated}"
-                )
+                if record != expected[idx]:
+                    reference_ids = expected[idx]["generated_ids"]
+                    prefix = next(
+                        (
+                            n
+                            for n, (a, b) in enumerate(zip(generated, reference_ids))
+                            if a != b
+                        ),
+                        min(len(generated), len(reference_ids)),
+                    )
+                    failures.append((idx, ids == expected[idx]["input_ids"], prefix))
+        if args.actual:
+            args.actual.write_text(json.dumps(records))
+        if failures:
+            raise AssertionError(
+                f"(case, input_match, matching_generated_prefix): {failures}"
+            )
         if args.reference:
             args.results.write_text(json.dumps(records))
     finally:
@@ -167,6 +185,13 @@ if __name__ == "__main__":
         nargs="+",
         type=int,
         help="Select existing case indices for native regression",
+    )
+    parser.add_argument(
+        "--extended", action="store_true", help="Include the 8-second audio case"
+    )
+    parser.add_argument("--max-new-tokens", type=int, default=128)
+    parser.add_argument(
+        "--actual", type=Path, help="Write the observed rows even on a token mismatch"
     )
     args = parser.parse_args()
     if args.reference and args.cases is not None:

@@ -26,8 +26,8 @@ Set `MACA_PATH` to the installed SDK and include its `include` and `tools/cu-bri
 From the source directory, set `MODEL` to the checkpoint directory and run:
 
 ```sh
-python test/models/gemma4/test_e2b_generation.py --model "$MODEL" --results /tmp/gemma4-reference.json --reference
-INFINI_OPS_TRACE_CALLS=1 python test/models/gemma4/test_e2b_generation.py --model "$MODEL" --results /tmp/gemma4-reference.json
+python test/models/gemma4/test_e2b_generation.py --max-new-tokens 4 --model "$MODEL" --results /tmp/gemma4-reference.json --reference
+INFINI_OPS_TRACE_CALLS=1 python test/models/gemma4/test_e2b_generation.py --max-new-tokens 4 --model "$MODEL" --results /tmp/gemma4-reference.json
 python test/models/gemma4/test_encoder_device.py --model "$MODEL"
 ```
 

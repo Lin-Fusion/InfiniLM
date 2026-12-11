@@ -55,7 +55,7 @@ InfiniOps 的两个扩展均实现已有 schema 的 C550 provider 0。模型在�
 cd /data/gemma4-c550
 source activate.sh
 cd src
-INFINI_OPS_TRACE_CALLS=1 python test/models/gemma4/test_e2b_generation.py \
+INFINI_OPS_TRACE_CALLS=1 python test/models/gemma4/test_e2b_generation.py --max-new-tokens 4 \
     --model "$MODEL" --results ../logs/reference.json >../logs/native-all24.log 2>&1
 "$MACA_PATH/mxgpu_llvm/bin/mxcc" -x maca -std=c++17 -O2 -shared -fPIC \
     -I"$MACA_PATH/tools/cu-bridge/include" test/models/gemma4/media_probe.maca \
@@ -63,7 +63,7 @@ INFINI_OPS_TRACE_CALLS=1 python test/models/gemma4/test_e2b_generation.py \
 for i in 20 22 23; do
     samples=$(mktemp -d ../logs/parity.XXXXXX)
     GEMMA4_PARITY_DIR="$samples" LD_PRELOAD="$PWD/../build/parity/probe.so" \
-        python test/models/gemma4/test_e2b_generation.py --model "$MODEL" \
+        python test/models/gemma4/test_e2b_generation.py --max-new-tokens 4 --model "$MODEL" \
         --results ../logs/reference.json --cases "$i"
     python test/models/gemma4/compare_media_stages.py --model "$MODEL" \
         --media ../logs/gemma4-media --samples "$samples" --case "$i"

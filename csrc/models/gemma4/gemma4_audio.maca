@@ -11,7 +11,10 @@ __global__ void relative_positions(__nv_bfloat16 *out, size_t positions, size_t 
     }
     size_t half = dim / 2, frequency = i % half;
     float inv = expf(-logf(10000.0f) * frequency / static_cast<float>(half > 1 ? half - 1 : 1));
-    float angle = (positions - 1 - i / dim) * inv;
+    // HF stores inv_timescales in the model dtype and rounds the phase
+    // before evaluating sin/cos when running the BF16 checkpoint.
+    float buffered = __bfloat162float(__float2bfloat16(inv));
+    float angle = __bfloat162float(__float2bfloat16((positions - 1 - i / dim) * buffered));
     out[i] = __float2bfloat16((i % dim) < half ? sinf(angle) : cosf(angle));
 }
 __global__ void query_scales(const __nv_bfloat16 *weight, float *out, size_t count) {

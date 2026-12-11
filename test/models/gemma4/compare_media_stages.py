@@ -18,7 +18,7 @@ def compare(model_path, samples, media, case):
         device_map={"": "cuda:0"},
         attn_implementation="eager",
     ).eval()
-    content = list(cases(media))[case]
+    content = list(cases(media, extended=case == 24))[case]
     messages = [{"role": "user", "content": content}]
     if case == 20:
         batch = processor.apply_chat_template(
@@ -106,6 +106,6 @@ if __name__ == "__main__":
     parser.add_argument("--model", required=True)
     parser.add_argument("--samples", type=Path, required=True)
     parser.add_argument("--media", type=Path, required=True)
-    parser.add_argument("--case", type=int, choices=[20, 22, 23], default=20)
+    parser.add_argument("--case", type=int, choices=[20, 22, 23, 24], default=20)
     args = parser.parse_args()
     compare(args.model, args.samples, args.media, args.case)

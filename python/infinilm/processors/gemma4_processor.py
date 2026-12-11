@@ -1,9 +1,63 @@
+import subprocess
 from itertools import groupby
 from pathlib import Path
 
 from transformers import AutoConfig, AutoProcessor
 
 from .basic_llm_processor import BasicLLMProcessor
+
+
+def _decode_local_audio(path, sample_rate):
+    """Return mono float32 samples at the processor's sampling rate."""
+    import numpy as np
+
+    try:
+        import soundfile as sf
+
+        waveform, rate = sf.read(path, dtype="float32", always_2d=True)
+        mono = waveform.mean(axis=1)
+        if rate != sample_rate:
+            import soxr
+
+            mono = soxr.resample(mono, rate, sample_rate)
+        return mono
+    except (ImportError, OSError, RuntimeError) as decoder_error:
+        try:
+            result = subprocess.run(
+                [
+                    "ffmpeg",
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-protocol_whitelist",
+                    "file,pipe",
+                    "-i",
+                    str(path.resolve()),
+                    "-map",
+                    "0:a:0",
+                    "-af",
+                    "aresample=rematrix_maxval=1.0",
+                    "-ac",
+                    "1",
+                    "-ar",
+                    str(sample_rate),
+                    "-f",
+                    "f32le",
+                    "pipe:1",
+                ],
+                capture_output=True,
+                check=True,
+            )
+        except (OSError, subprocess.CalledProcessError) as exc:
+            message = (
+                exc.stderr.decode(errors="replace").strip()
+                if isinstance(exc, subprocess.CalledProcessError)
+                else str(exc)
+            )
+            raise ValueError(
+                f"Failed to decode {path} with libsndfile ({decoder_error}) and FFmpeg ({message})"
+            ) from exc
+        return np.frombuffer(result.stdout, dtype="<f4").copy()
 
 
 class Gemma4Processor(BasicLLMProcessor):
@@ -34,29 +88,15 @@ class Gemma4Processor(BasicLLMProcessor):
         if not images and not audios:
             return super().__call__(prompt, **kwargs)
         if audios:
-            # Decode local WAV inputs before HF feature extraction. TorchCodec on
-            # the C550 image links FFmpeg 4, which misreads valid mono PCM files.
-            import soundfile as sf
-            import soxr
-
-            decoded = []
-            for source in audios:
-                if (
-                    isinstance(source, (str, Path))
-                    and str(source).lower().endswith(".wav")
-                    and Path(source).is_file()
-                ):
-                    waveform, rate = sf.read(source, dtype="float32", always_2d=True)
-                    waveform = waveform.mean(axis=1)
-                    target = self.processor.feature_extractor.sampling_rate
-                    decoded.append(
-                        soxr.resample(waveform, rate, target)
-                        if rate != target
-                        else waveform
-                    )
-                else:
-                    decoded.append(source)
-            audios = decoded
+            rate = self.processor.feature_extractor.sampling_rate
+            audios = [
+                _decode_local_audio(Path(source), rate)
+                if isinstance(source, (str, Path))
+                and "://" not in str(source)
+                and Path(source).is_file()
+                else source
+                for source in audios
+            ]
         return self.processor(
             text=prompt,
             images=images or None,
