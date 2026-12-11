@@ -274,6 +274,7 @@ class ModelRunner:
             temperature,
             top_p,
             top_k,
+            device=self.device,
         )
 
         if self._nsa_paged_owner:

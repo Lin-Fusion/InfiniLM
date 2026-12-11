@@ -81,6 +81,7 @@ _BUILTIN_PROCESSORS = {
     "qwen3_5_moe": ("qwen3_5_processor", "Qwen35Processor"),
     "qwen3_next": ("qwen3_next_processor", "Qwen3NextProcessor"),
     "videonsa": ("videonsa_processor", "VideoNSAProcessor"),
+    "gemma4": ("gemma4_processor", "Gemma4Processor"),
 }
 
 

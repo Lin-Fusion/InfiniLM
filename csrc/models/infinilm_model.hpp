@@ -67,6 +67,8 @@ public:
         /// Preserve logits for every packed position for speculative/MTP callers.
         bool sample_all_positions{false};
         size_t logical_kv_upper_bound{0};
+        /// Projected media features [tokens, hidden], with their offsets in the prefill row.
+        std::vector<std::pair<size_t, infinilm::runtime::Tensor>> multimodal_embeddings;
     };
 
     struct Output {

@@ -1,0 +1,134 @@
+"""Compare the InfiniLM chat entry point and Transformers on identical E2B inputs."""
+
+import argparse
+import json
+import wave
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+
+PROMPTS = [
+    "What is the capital of France?",
+    "What color is snow?",
+    "Compute 8 + 9.",
+    "Complete: Monday, Tuesday,",
+    "Give the chemical symbol for gold.",
+    "Name one planet.",
+    "Translate hello into French.",
+    "What is the opposite of hot?",
+    "Which is larger: 12 or 21?",
+    "Finish this sentence: The sun rises in the",
+    "Write a greeting.",
+    "What is the plural of mouse?",
+    "Name a prime number.",
+    "What do bees make?",
+    "What is 6 times 7?",
+    "How many sides has a triangle?",
+    "Complete: January, February,",
+    "Which animal says meow?",
+    "Translate cat into Spanish.",
+    "What is water made of?",
+]
+
+
+def cases(directory):
+    for prompt in PROMPTS:
+        yield [{"type": "text", "text": prompt}]
+    for i, size in enumerate(((96, 64), (160, 128))):
+        Image.new("RGB", size, ("red", "blue")[i]).save(directory / f"{i}.png")
+    for count in (1, 2):
+        yield [
+            {"type": "image", "path": str(directory / f"{i}.png")} for i in range(count)
+        ] + [{"type": "text", "text": "Name the colors."}]
+    for length in (8000, 24000):
+        path = directory / f"{length}.wav"
+        with wave.open(str(path), "wb") as f:
+            f.setparams((1, 2, 16000, 0, "NONE", ""))
+            f.writeframes(
+                (5000 * np.sin(2 * np.pi * 440 * np.arange(length) / 16000))
+                .astype("<i2")
+                .tobytes()
+            )
+        yield [
+            {"type": "audio", "path": str(path)},
+            {"type": "text", "text": "Describe the sound."},
+        ]
+
+
+def run(args):
+    args.results.parent.mkdir(parents=True, exist_ok=True)
+    media = args.results.parent / "gemma4-media"
+    media.mkdir(exist_ok=True)
+    if args.reference:
+        import torch
+        from transformers import AutoProcessor, Gemma4ForConditionalGeneration
+
+        processor = AutoProcessor.from_pretrained(args.model)
+        model = Gemma4ForConditionalGeneration.from_pretrained(
+            args.model,
+            dtype=torch.bfloat16,
+            device_map={"": "cuda:0"},
+            attn_implementation="eager",
+        ).eval()
+    else:
+        from infinilm.llm.llm import LLM
+
+        model = LLM(
+            model_path=args.model,
+            device="metax",
+            cache_type="static",
+            max_batch_size=1,
+            max_cache_len=4096,
+            temperature=0.0,
+            top_k=1,
+            max_tokens=4,
+        )
+        expected = json.loads(args.results.read_text())
+    records = []
+    for idx, content in enumerate(cases(media)):
+        if args.reference:
+            messages = [{"role": "user", "content": content}]
+            inputs = processor.apply_chat_template(
+                messages,
+                add_generation_prompt=True,
+                tokenize=True,
+                return_dict=True,
+                return_tensors="pt",
+            ).to(model.device)
+            ids = inputs.input_ids[0].tolist()
+            with torch.inference_mode():
+                output = model.generate(**inputs, do_sample=False, max_new_tokens=4)
+            generated = output[0, len(ids) :].tolist()
+        else:
+            items = [
+                item
+                if item["type"] == "text"
+                else {
+                    "type": item["type"] + "_url",
+                    item["type"] + "_url": {"url": item["path"]},
+                }
+                for item in content
+            ]
+            row = model.chat(messages=[[{"role": "user", "content": items}]])[0]
+            ids = row.prompt_token_ids
+            generated = row.outputs[0].token_ids
+        record = {"input_ids": ids, "generated_ids": generated}
+        records.append(record)
+        print(idx, generated, flush=True)
+        if not args.reference:
+            assert record == expected[idx], (
+                f"case {idx}: input match {ids == expected[idx]['input_ids']}, expected {expected[idx]['generated_ids']}, got {generated}"
+            )
+    if args.reference:
+        args.results.write_text(json.dumps(records))
+    else:
+        model.close()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--model", required=True)
+    parser.add_argument("--results", type=Path, required=True)
+    parser.add_argument("--reference", action="store_true")
+    run(parser.parse_args())

@@ -118,7 +118,29 @@ target("infinilm_runtime")
     end)
 target_end()
 
+rule("maca.kernel")
+    set_extensions(".maca")
+    on_buildcmd_file(function (target, batchcmds, sourcefile, opt)
+        local sdk = os.getenv("MACA_PATH")
+        local object = target:objectfile(sourcefile)
+        table.insert(target:objectfiles(), object)
+        batchcmds:mkdir(path.directory(object))
+        batchcmds:vrunv(path.join(sdk, "mxgpu_llvm/bin/mxcc"), {"-x", "maca", "-O2", "-fPIC", "-std=c++17",
+            "-I" .. path.join(sdk, "tools/cu-bridge/include"), "-c", sourcefile, "-o", object})
+        batchcmds:add_depfiles(sourcefile)
+        batchcmds:set_depmtime(os.mtime(object))
+        batchcmds:set_depcache(target:dependfile(object))
+    end)
+rule_end()
+
 target("_infinilm")
+    if os.getenv("MACA_PATH") then
+        add_rules("maca.kernel")
+        add_files("csrc/models/gemma4/*.maca")
+        add_defines("INFINILM_HAS_METAX_ROPE")
+        add_linkdirs(path.join(os.getenv("MACA_PATH"), "lib"))
+        add_links("runtime_cu", "mcruntime")
+    end
     if PYBIND11_INCLUDE then
         add_includedirs(PYBIND11_INCLUDE)
         if PYTHON_INCLUDE_DIR then

@@ -305,12 +305,13 @@ def load_model_state_dict_by_file(
     embed_tokens_torch_unscaled = None
     remapper = _WEIGHT_REMAPPER.get(model_type)
     is_qwen35 = remapper in (_remap_qwen3_5, _remap_qwen3_5_moe)
+    is_gemma4 = remapper is _remap_gemma4
     is_baichuan2 = remapper is _remap_baichuan and _is_baichuan2(model.hf_config)
     tie_embedding_key = (
         "backbone.embeddings.weight"
         if remapper is _remap_mamba
         else "model.language_model.embed_tokens.weight"
-        if is_qwen35
+        if (is_qwen35 or is_gemma4)
         else "model.embed_tokens.weight"
     )
     # Ernie uses selected native reads through its single group iterator below.
@@ -329,6 +330,7 @@ def load_model_state_dict_by_file(
                 _remap_qwen3_5,
                 _remap_qwen3_5_moe,
                 _remap_kimi_k3,
+                _remap_gemma4,
             )
             or (
                 remapper is _remap_baichuan
@@ -475,6 +477,7 @@ def load_model_state_dict_by_file(
                         _remap_gpt2,
                         _remap_qwen3_5,
                         _remap_qwen3_5_moe,
+                        _remap_gemma4,
                     ):
                         params = remapper(
                             params, config=model.hf_config, defer_tie=True
@@ -489,7 +492,7 @@ def load_model_state_dict_by_file(
         elif os.path.exists(os.path.join(model_path, "pytorch_model.bin")):
             params = _load_pytorch_bin(os.path.join(model_path, "pytorch_model.bin"))
             if remapper is not None:
-                if is_qwen35:
+                if is_qwen35 or is_gemma4:
                     params = remapper(params, config=model.hf_config, defer_tie=True)
                 else:
                     params = remapper(params, config=model.hf_config)
@@ -507,7 +510,7 @@ def load_model_state_dict_by_file(
         tqdm.write(f"Processing: {label}")
         embedding_key = (
             "model.embed_tokens.weight"
-            if is_bin and not is_qwen35
+            if is_bin and not (is_qwen35 or is_gemma4)
             else tie_embedding_key
         )
         if embedding_key in model_param:
@@ -1328,6 +1331,77 @@ def _remap_kimi_k3(state_dict, config):
     return state_dict
 
 
+def _resolve_gemma4_text_config(config):
+    if config is None:
+        return None
+    if isinstance(config, dict):
+        text_cfg = config.get("text_config")
+        return text_cfg if isinstance(text_cfg, dict) else config
+    text_cfg = getattr(config, "text_config", None)
+    return text_cfg if text_cfg is not None else config
+
+
+def _gemma4_cfg_get(cfg, key, default=None):
+    if cfg is None:
+        return default
+    if isinstance(cfg, dict):
+        val = cfg.get(key, default)
+    else:
+        val = getattr(cfg, key, default)
+    return default if val is None else val
+
+
+def _remap_gemma4(state_dict, config=None, defer_tie: bool = False):
+    """Route language weights to InfiniLM. The media encoders load their own prefixes strictly."""
+    text_cfg = _resolve_gemma4_text_config(config)
+    num_hidden_layers = int(_gemma4_cfg_get(text_cfg, "num_hidden_layers", 0) or 0)
+    num_kv_shared = int(_gemma4_cfg_get(text_cfg, "num_kv_shared_layers", 0) or 0)
+    first_shared_layer = (
+        num_hidden_layers - num_kv_shared if num_hidden_layers > 0 else 10**9
+    )
+
+    dropped_prefixes = (
+        "model.vision_tower.",
+        "model.embed_vision.",
+        "model.audio_tower.",
+        "model.embed_audio.",
+    )
+    shared_drop_suffixes = {
+        "k_proj.weight",
+        "v_proj.weight",
+        "k_norm.weight",
+        "v_norm.weight",
+        "k_proj.bias",
+        "v_proj.bias",
+    }
+
+    remapped = {}
+    for key, tensor in state_dict.items():
+        if key.startswith(dropped_prefixes):
+            continue
+        if key.startswith("model.language_model.layers."):
+            parts = key.split(".", 5)
+            # Expected format: model.language_model.layers.<idx>.self_attn.<param>
+            if len(parts) == 6 and parts[4] == "self_attn":
+                try:
+                    layer_idx = int(parts[3])
+                except ValueError:
+                    layer_idx = -1
+                if layer_idx >= first_shared_layer and parts[5] in shared_drop_suffixes:
+                    continue
+        remapped[key] = tensor
+
+    if not defer_tie:
+        tie_flag = _gemma4_cfg_get(text_cfg, "tie_word_embeddings", None)
+        if tie_flag is None:
+            tie_flag = _gemma4_cfg_get(config, "tie_word_embeddings", True)
+        embed_key = "model.language_model.embed_tokens.weight"
+        if tie_flag and "lm_head.weight" not in remapped and embed_key in remapped:
+            remapped["lm_head.weight"] = remapped[embed_key]
+
+    return remapped
+
+
 _WEIGHT_REMAPPER = {
     "glm4": _remap_glm4,
     "chatglm": _remap_chatglm,
@@ -1339,4 +1413,5 @@ _WEIGHT_REMAPPER = {
     "qwen3_5_moe": _remap_qwen3_5_moe,
     "qwen3_next": _remap_qwen3_next,
     "kimi_k3": _remap_kimi_k3,
+    "gemma4": _remap_gemma4,
 }

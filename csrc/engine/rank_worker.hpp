@@ -99,6 +99,9 @@ public:
 
         std::optional<nsa::Snapshot> nsa_owner_snapshot;
 
+        /// Projected media features [tokens, hidden], with their offsets in the prefill row.
+        std::vector<std::pair<size_t, infinilm::runtime::Tensor>> multimodal_embeddings;
+
         infinilm::InfinilmModel::Input to_model_input(
             infinilm::runtime::Device device,
             ForwardContext &forward_context,

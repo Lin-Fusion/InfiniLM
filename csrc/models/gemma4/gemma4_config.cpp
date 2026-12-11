@@ -1,0 +1,251 @@
+#include "gemma4_config.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <stdexcept>
+#include <unordered_map>
+
+namespace infinilm::models::gemma4 {
+namespace {
+
+const nlohmann::json &resolve_text_json(const nlohmann::json &root) {
+    if (root.contains("text_config") && root.at("text_config").is_object()) {
+        return root.at("text_config");
+    }
+    return root;
+}
+
+size_t require_positive_size(const nlohmann::json &obj, const char *key) {
+    if (!obj.contains(key) || obj.at(key).is_null()) {
+        throw std::invalid_argument(std::string("Gemma4 config missing required key: ") + key);
+    }
+    const int64_t val = obj.at(key).get<int64_t>();
+    if (val <= 0) {
+        throw std::invalid_argument(std::string("Gemma4 config requires positive ") + key);
+    }
+    return static_cast<size_t>(val);
+}
+
+size_t get_nonnegative_size_or(const nlohmann::json &obj, const char *key, size_t default_value) {
+    if (!obj.contains(key) || obj.at(key).is_null()) {
+        return default_value;
+    }
+    const int64_t val = obj.at(key).get<int64_t>();
+    if (val < 0) {
+        throw std::invalid_argument(std::string("Gemma4 config requires nonnegative ") + key);
+    }
+    return static_cast<size_t>(val);
+}
+
+bool get_bool_or(const nlohmann::json &obj, const char *key, bool default_value) {
+    if (!obj.contains(key) || obj.at(key).is_null()) {
+        return default_value;
+    }
+    return obj.at(key).get<bool>();
+}
+
+double get_double_or(const nlohmann::json &obj, const char *key, double default_value) {
+    if (!obj.contains(key) || obj.at(key).is_null()) {
+        return default_value;
+    }
+    return obj.at(key).get<double>();
+}
+
+} // namespace
+
+Gemma4ParsedConfig parse_gemma4_config(const infinilm::config::ModelConfig &model_config) {
+    const nlohmann::json &root = model_config.get_config_json();
+    const nlohmann::json &text = resolve_text_json(root);
+
+    Gemma4ParsedConfig cfg;
+    cfg.vocab_size = require_positive_size(text, "vocab_size");
+    cfg.hidden_size = require_positive_size(text, "hidden_size");
+    cfg.num_hidden_layers = require_positive_size(text, "num_hidden_layers");
+    cfg.num_attention_heads = require_positive_size(text, "num_attention_heads");
+    cfg.num_key_value_heads = require_positive_size(text, "num_key_value_heads");
+    cfg.num_global_key_value_heads = get_nonnegative_size_or(text, "num_global_key_value_heads", 0);
+    cfg.head_dim = get_nonnegative_size_or(text, "head_dim", 256);
+    cfg.global_head_dim = get_nonnegative_size_or(text, "global_head_dim", cfg.head_dim);
+    if (cfg.head_dim == 0 || cfg.head_dim % 2 != 0 || cfg.global_head_dim == 0 || cfg.global_head_dim % 2 != 0) {
+        throw std::invalid_argument("Gemma4 head_dim and global_head_dim must be positive even integers");
+    }
+    if (cfg.num_attention_heads % cfg.num_key_value_heads != 0) {
+        throw std::invalid_argument("Gemma4 num_attention_heads must be divisible by num_key_value_heads");
+    }
+    if (cfg.num_global_key_value_heads > 0 && cfg.num_attention_heads % cfg.num_global_key_value_heads != 0) {
+        throw std::invalid_argument("Gemma4 num_attention_heads must be divisible by num_global_key_value_heads");
+    }
+
+    cfg.intermediate_size = require_positive_size(text, "intermediate_size");
+    cfg.rms_norm_eps = get_double_or(text, "rms_norm_eps", 1e-6);
+    if (!std::isfinite(cfg.rms_norm_eps) || cfg.rms_norm_eps <= 0.0) {
+        throw std::invalid_argument("Gemma4 rms_norm_eps must be finite and positive");
+    }
+    cfg.max_position_embeddings = get_nonnegative_size_or(text, "max_position_embeddings", 131072);
+    if (cfg.max_position_embeddings == 0) {
+        throw std::invalid_argument("Gemma4 max_position_embeddings must be positive");
+    }
+    cfg.sliding_window = text.contains("sliding_window") && !text.at("sliding_window").is_null()
+                           ? text.at("sliding_window").get<int64_t>()
+                           : 512;
+    if (cfg.sliding_window <= 0) {
+        throw std::invalid_argument("Gemma4 sliding_window must be positive");
+    }
+
+    cfg.num_kv_shared_layers = get_nonnegative_size_or(text, "num_kv_shared_layers", 0);
+    if (cfg.num_kv_shared_layers > cfg.num_hidden_layers) {
+        throw std::invalid_argument("Gemma4 num_kv_shared_layers exceeds num_hidden_layers");
+    }
+    cfg.first_kv_shared_layer_idx = cfg.num_hidden_layers - cfg.num_kv_shared_layers;
+    cfg.use_double_wide_mlp = get_bool_or(text, "use_double_wide_mlp", false);
+    cfg.attention_k_eq_v = get_bool_or(text, "attention_k_eq_v", false);
+    cfg.attention_bias = get_bool_or(text, "attention_bias", false);
+    cfg.hidden_size_per_layer_input = get_nonnegative_size_or(text, "hidden_size_per_layer_input", 0);
+    cfg.vocab_size_per_layer_input = get_nonnegative_size_or(text, "vocab_size_per_layer_input", cfg.vocab_size);
+    if (cfg.hidden_size_per_layer_input > 0 && cfg.vocab_size_per_layer_input == 0) {
+        throw std::invalid_argument("Gemma4 vocab_size_per_layer_input must be positive when PLE is enabled");
+    }
+
+    if (text.contains("final_logit_softcapping") && !text.at("final_logit_softcapping").is_null()) {
+        const double cap = text.at("final_logit_softcapping").get<double>();
+        if (!std::isfinite(cap) || cap <= 0.0) {
+            throw std::invalid_argument("Gemma4 final_logit_softcapping must be finite and positive");
+        }
+        cfg.final_logit_softcapping = cap;
+    }
+
+    if (text.contains("tie_word_embeddings") && !text.at("tie_word_embeddings").is_null()) {
+        cfg.tie_word_embeddings = text.at("tie_word_embeddings").get<bool>();
+    } else if (root.contains("tie_word_embeddings") && !root.at("tie_word_embeddings").is_null()) {
+        cfg.tie_word_embeddings = root.at("tie_word_embeddings").get<bool>();
+    }
+    cfg.pad_token_id = text.contains("pad_token_id") && !text.at("pad_token_id").is_null()
+                         ? text.at("pad_token_id").get<int64_t>()
+                         : 0;
+    cfg.enable_moe_block = get_bool_or(text, "enable_moe_block", false);
+
+    if (cfg.enable_moe_block) {
+        throw std::invalid_argument("Gemma 4 MoE weights require an expert implementation");
+    }
+
+    if (text.contains("rope_parameters") && text.at("rope_parameters").is_object()) {
+        const auto &rope = text.at("rope_parameters");
+        if (rope.contains("sliding_attention") && rope.at("sliding_attention").is_object()) {
+            const auto &s = rope.at("sliding_attention");
+            cfg.sliding_rope_theta = get_double_or(s, "rope_theta", cfg.sliding_rope_theta);
+        }
+        if (rope.contains("full_attention") && rope.at("full_attention").is_object()) {
+            const auto &f = rope.at("full_attention");
+            cfg.full_rope_theta = get_double_or(f, "rope_theta", cfg.full_rope_theta);
+            cfg.full_partial_rotary_factor = get_double_or(f, "partial_rotary_factor", cfg.full_partial_rotary_factor);
+            if (f.contains("rope_type") && f.at("rope_type").is_string()) {
+                cfg.full_rope_type = f.at("rope_type").get<std::string>();
+            }
+        }
+    }
+    if (!std::isfinite(cfg.sliding_rope_theta) || cfg.sliding_rope_theta <= 0.0
+        || !std::isfinite(cfg.full_rope_theta) || cfg.full_rope_theta <= 0.0
+        || !std::isfinite(cfg.full_partial_rotary_factor)
+        || cfg.full_partial_rotary_factor <= 0.0 || cfg.full_partial_rotary_factor > 1.0) {
+        throw std::invalid_argument("Gemma4 RoPE parameters are invalid");
+    }
+
+    if (!text.contains("layer_types") || !text.at("layer_types").is_array()) {
+        throw std::invalid_argument("Gemma4 config requires layer_types array");
+    }
+    const auto layer_types = text.at("layer_types").get<std::vector<std::string>>();
+    if (layer_types.size() != cfg.num_hidden_layers) {
+        throw std::invalid_argument("Gemma4 layer_types length must match num_hidden_layers");
+    }
+
+    // Track the last unshared layer index per layer_type (matching HF kv_sharing_modes).
+    std::unordered_map<std::string, size_t> last_unshared_by_type;
+    for (size_t i = 0; i < cfg.first_kv_shared_layer_idx; ++i) {
+        const auto &lt = layer_types[i];
+        if (lt != "sliding_attention" && lt != "full_attention") {
+            throw std::invalid_argument("Gemma4 unsupported layer_type: " + lt);
+        }
+        last_unshared_by_type[lt] = i;
+    }
+
+    cfg.layers.resize(cfg.num_hidden_layers);
+    for (size_t i = 0; i < cfg.num_hidden_layers; ++i) {
+        const auto &lt = layer_types[i];
+        if (lt != "sliding_attention" && lt != "full_attention") {
+            throw std::invalid_argument("Gemma4 unsupported layer_type: " + lt);
+        }
+        Gemma4LayerSpec spec;
+        spec.layer_idx = i;
+        spec.layer_type = lt;
+        spec.is_sliding = (lt == "sliding_attention");
+        if (spec.is_sliding) {
+            cfg.has_sliding_layers = true;
+        } else {
+            cfg.has_full_layers = true;
+        }
+        spec.head_dim = spec.is_sliding ? cfg.head_dim : cfg.global_head_dim;
+        spec.use_k_eq_v = cfg.attention_k_eq_v && !spec.is_sliding;
+        spec.num_kv_heads = (!spec.is_sliding && cfg.attention_k_eq_v && cfg.num_global_key_value_heads > 0)
+                              ? cfg.num_global_key_value_heads
+                              : cfg.num_key_value_heads;
+        spec.sliding_window = spec.is_sliding ? cfg.sliding_window : -1;
+
+        if (i >= cfg.first_kv_shared_layer_idx) {
+            auto it = last_unshared_by_type.find(lt);
+            if (it == last_unshared_by_type.end()) {
+                throw std::invalid_argument("Gemma4 KV-shared layer has no preceding unshared producer of type " + lt);
+            }
+            spec.kv_sharing_mode = Gemma4KvSharingMode::kReuse;
+            spec.kv_source_layer_idx = it->second;
+        } else {
+            spec.kv_source_layer_idx = i;
+            spec.kv_sharing_mode = Gemma4KvSharingMode::kNone;
+        }
+
+        spec.intermediate_size = (cfg.use_double_wide_mlp && spec.is_kv_shared())
+                                   ? cfg.intermediate_size * 2
+                                   : cfg.intermediate_size;
+        cfg.layers[i] = std::move(spec);
+    }
+
+    if (cfg.num_kv_shared_layers > 0) {
+        for (const auto &[_, producer_idx] : last_unshared_by_type) {
+            cfg.layers[producer_idx].kv_sharing_mode = Gemma4KvSharingMode::kStore;
+        }
+    }
+
+    return cfg;
+}
+
+std::shared_ptr<infinilm::config::ModelConfig> create_gemma4_model_config(
+    std::shared_ptr<infinilm::config::ModelConfig> model_config) {
+    if (!model_config) {
+        throw std::invalid_argument("Gemma4 configuration is required");
+    }
+    const std::string model_type = model_config->get<std::string>("model_type");
+    if (model_type != "gemma4") {
+        throw std::runtime_error("infinilm::models::gemma4::create_gemma4_model_config: model_type is not gemma4");
+    }
+
+    nlohmann::json &root = model_config->get_config_json();
+    if (root.contains("text_config") && root.at("text_config").is_object()) {
+        const nlohmann::json &text = root.at("text_config");
+        for (auto it = text.begin(); it != text.end(); ++it) {
+            if (!root.contains(it.key())) {
+                root[it.key()] = it.value();
+            }
+        }
+    }
+    if (!root.contains("dtype") && root.contains("torch_dtype")) {
+        root["dtype"] = root["torch_dtype"];
+    }
+    if (!root.contains("torch_dtype") && root.contains("dtype")) {
+        root["torch_dtype"] = root["dtype"];
+    }
+
+    (void)parse_gemma4_config(*model_config);
+    return model_config;
+}
+
+} // namespace infinilm::models::gemma4

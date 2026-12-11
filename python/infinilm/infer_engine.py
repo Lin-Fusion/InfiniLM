@@ -336,6 +336,7 @@ class InferEngine(_infinilm.InferEngine):
         image_grid_thw=None,
         image_req_ids=None,
         visual_token_ranges=None,
+        multimodal_embeddings=None,
         target_hidden_states=None,
         sample_all_positions=False,
         temperature=None,
@@ -380,7 +381,7 @@ class InferEngine(_infinilm.InferEngine):
         top_k = 1 if top_k is None else top_k
         top_p = 1.0 if top_p is None else top_p
 
-        return super().Input(
+        native_input = super().Input(
             input_ids,
             position_ids=position_ids,
             past_sequence_lengths=past_kv_lengths,
@@ -407,6 +408,13 @@ class InferEngine(_infinilm.InferEngine):
             nsa_owner_snapshot=nsa_owner_snapshot,
         )
 
+        if multimodal_embeddings:
+            native_input.multimodal_embeddings = [
+                (offset, unwrap_tensor(features))
+                for offset, features in multimodal_embeddings
+            ]
+        return native_input
+
     def forward(
         self,
         input_ids,
@@ -426,6 +434,7 @@ class InferEngine(_infinilm.InferEngine):
         image_grid_thw=None,
         image_req_ids=None,
         visual_token_ranges=None,
+        multimodal_embeddings=None,
         target_hidden_states=None,
         temperature=None,
         top_k=None,
@@ -501,6 +510,7 @@ class InferEngine(_infinilm.InferEngine):
                         image_grid_thw=image_grid_thw,
                         image_req_ids=image_req_ids,
                         visual_token_ranges=visual_token_ranges,
+                        multimodal_embeddings=multimodal_embeddings,
                         target_hidden_states=target_hidden_states,
                         temperature=temperature,
                         top_k=top_k,
@@ -532,6 +542,7 @@ class InferEngine(_infinilm.InferEngine):
         tgt_sizes=None,
         image_req_ids=None,
         visual_token_ranges=None,
+        multimodal_embeddings=None,
         target_hidden_states=None,
         sample_all_positions=True,
         temperature=None,
@@ -555,6 +566,7 @@ class InferEngine(_infinilm.InferEngine):
                     tgt_sizes=tgt_sizes,
                     image_req_ids=image_req_ids,
                     visual_token_ranges=visual_token_ranges,
+                    multimodal_embeddings=multimodal_embeddings,
                     target_hidden_states=target_hidden_states,
                     sample_all_positions=sample_all_positions,
                     temperature=temperature,
