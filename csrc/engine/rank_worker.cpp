@@ -1165,8 +1165,8 @@ void RankWorker::thread_loop() {
                 // Shouldn't reach here (no-op)
             }
         } // while
-        // Drain before the worker exits and destroys its thread-local Ops descriptors.
-        if (runtime_) {
+        // Some clean up should be done before exiting the thread
+        if (runtime_ && model_config_->get<std::string>("model_type") == "kimi_k3") {
             runtime_->syncStream();
         }
         if (nsa_pool_epoch_ && model_) {
