@@ -18,6 +18,7 @@ class Gemma4RotaryEmbedding {
 public:
     Gemma4RotaryEmbedding(infinilm::runtime::Runtime &runtime, size_t head_dim, size_t max_len,
                           double theta, double fraction, infinilm::runtime::DataType dtype);
+    infinilm::runtime::DataType dtype() const { return table_->dtype(); }
     infinilm::runtime::Tensor forward(infinilm::runtime::Runtime &runtime,
                                       const infinilm::runtime::Tensor &x,
                                       const infinilm::runtime::Tensor &positions) const;

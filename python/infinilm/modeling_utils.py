@@ -1352,7 +1352,7 @@ def _gemma4_cfg_get(cfg, key, default=None):
 
 
 def _remap_gemma4(state_dict, config=None, defer_tie: bool = False):
-    """Route language weights to InfiniLM. The media encoders load their own prefixes strictly."""
+    """Bind text and media checkpoint keys to their native modules."""
     text_cfg = _resolve_gemma4_text_config(config)
     num_hidden_layers = int(_gemma4_cfg_get(text_cfg, "num_hidden_layers", 0) or 0)
     num_kv_shared = int(_gemma4_cfg_get(text_cfg, "num_kv_shared_layers", 0) or 0)
@@ -1360,12 +1360,6 @@ def _remap_gemma4(state_dict, config=None, defer_tie: bool = False):
         num_hidden_layers - num_kv_shared if num_hidden_layers > 0 else 10**9
     )
 
-    dropped_prefixes = (
-        "model.vision_tower.",
-        "model.embed_vision.",
-        "model.audio_tower.",
-        "model.embed_audio.",
-    )
     shared_drop_suffixes = {
         "k_proj.weight",
         "v_proj.weight",
@@ -1377,8 +1371,6 @@ def _remap_gemma4(state_dict, config=None, defer_tie: bool = False):
 
     remapped = {}
     for key, tensor in state_dict.items():
-        if key.startswith(dropped_prefixes):
-            continue
         if key.startswith("model.language_model.layers."):
             parts = key.split(".", 5)
             # Expected format: model.language_model.layers.<idx>.self_attn.<param>

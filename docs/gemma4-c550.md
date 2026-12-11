@@ -11,11 +11,11 @@ The reference is Transformers 5.24.1, in `src/transformers/models/gemma4/modelin
 | Hybrid attention | Gemma4TextAttention | BF16 hidden states [B,S,H] and integer positions. Sliding layers attend to the preceding window including the current token. Global layers attend to all preceding tokens. | InfiniOps grouped Q/K/V, static per-layer KV storage. Shared layers read the preceding producer with the same attention type. |
 | Rotary embedding | Gemma4TextRotaryEmbedding | Integer positions, BF16 queries and keys. Both halves use paired rotation. The unrotated part of a proportional head has zero frequency. | The MACA kernel builds a packed [positions,head_dim] cosine/sine table on the C550. InfiniOps applies RotaryEmbedding. |
 | Per-layer embeddings | Gemma4TextModel.get_per_layer_inputs and project_per_layer_inputs | Token IDs [B,S] and projected hidden states produce BF16 [B,S,L,D]. Media positions use the pad token for the identity component. | A packed lookup has independent columns for each layer. Each decoder layer consumes its own slice. |
-| Vision | Gemma4Model.get_image_features | Patch values and integer 2-D positions. Padding coordinates are −1. The tower and projector return BF16 [valid soft tokens,H]. | Transformers vision tower and projection run under MACA PyTorch. Spans from the processor split projected features by image. |
-| Audio | Gemma4Model.get_audio_features | Features [B,T,F] and valid-frame mask [B,T]. The encoder output mask selects valid projected soft tokens. | Transformers audio tower and projection run under MACA PyTorch. The output mask removes padding on device. |
+| Vision | Gemma4Model.get_image_features | Patch values and integer 2-D positions. Padding coordinates are −1. The tower and projector return BF16 [valid soft tokens,H]. | Native C++ projects the patch grid, adds learned axial positions, runs the encoder, pools features and projects each image. |
+| Audio | Gemma4Model.get_audio_features | Features [B,T,F] and valid-frame mask [B,T]. The encoder output mask selects valid projected soft tokens. | The processor packs valid frames. Native C++ runs subsampling, local relative attention, Conformer blocks and both output projections. |
 | Input merge | Gemma4Model.forward | Ordered soft-token spans in the prefill row and BF16 [span length,H] features. | The worker copies device features directly into their embedding slices before the PLE projection. It checks shape, dtype, device and bounds. |
 
-The C++ loader maps language weights, resolves tied embeddings and skips redundant shared-KV projections. Each media encoder loads the tower and projection prefixes strictly when that modality is first used. Diagnostics use host-side reads to compare final results. The model's device paths use the C550.
+The C++ loader maps language weights, resolves tied embeddings and skips redundant shared-KV projections. Native weight finalization includes each configured tower and projector. Diagnostics use host-side reads to compare final results. The model's device paths use the C550.
 
 ## Build and reproduce
 
@@ -31,4 +31,4 @@ INFINI_OPS_TRACE_CALLS=1 python test/models/gemma4/test_e2b_generation.py --mode
 python test/models/gemma4/test_encoder_device.py --model "$MODEL"
 ```
 
-The generation test checks the input IDs and greedy output IDs for 20 text prompts, a single image, two images and two audio lengths. The encoder test inspects input and output tensor devices at the ATen dispatch boundary.
+The generation test checks the input IDs and greedy output IDs for 20 text prompts, a single image, two images and two audio lengths. The native generation test also disallows HF model initialization. The separate encoder test audits the HF reference only. See [the operator and numerical report](gemma4-media-migration.md) for native parity probes.

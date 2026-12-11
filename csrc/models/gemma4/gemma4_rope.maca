@@ -25,3 +25,19 @@ extern "C" int gemma4_init_bf16_rope(void *table, size_t positions, size_t dim,
         static_cast<__nv_bfloat16 *>(table), pairs, dim / 2, active, theta);
     return static_cast<int>(cudaGetLastError());
 }
+
+namespace {
+__global__ void patch_coordinates(int64_t *x, int64_t *y, size_t count, size_t width) {
+    size_t patch = size_t(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (patch < count) {
+        x[patch] = patch % width;
+        y[patch] = patch / width;
+    }
+}
+} // namespace
+
+extern "C" int gemma4_patch_coordinates(void *x, void *y, size_t count, size_t width, void *stream) {
+    patch_coordinates<<<(count + 255) / 256, 256, 0, static_cast<cudaStream_t>(stream)>>>(
+        static_cast<int64_t *>(x), static_cast<int64_t *>(y), count, width);
+    return static_cast<int>(cudaGetLastError());
+}

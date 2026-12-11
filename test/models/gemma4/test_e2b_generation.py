@@ -72,7 +72,18 @@ def run(args):
             attn_implementation="eager",
         ).eval()
     else:
+        from unittest.mock import patch
+
         from infinilm.llm.llm import LLM
+        from transformers import PreTrainedModel
+
+        # Exercise the native request entry point with HF model allocation forbidden.
+        guard = patch.object(
+            PreTrainedModel,
+            "__init__",
+            side_effect=AssertionError("HF model initialized in native inference"),
+        )
+        guard.start()
 
         model = LLM(
             model_path=args.model,
@@ -85,45 +96,65 @@ def run(args):
             max_tokens=4,
         )
         expected = json.loads(args.results.read_text())
-    records = []
-    for idx, content in enumerate(cases(media)):
+    try:
+        records = []
+        for idx, content in enumerate(cases(media)):
+            if args.cases is not None and idx not in args.cases:
+                continue
+            if args.reference:
+                messages = [{"role": "user", "content": content}]
+                if content[0]["type"] == "audio":
+                    import soundfile as sf
+
+                    wave, rate = sf.read(content[0]["path"], dtype="float32")
+                    assert rate == processor.feature_extractor.sampling_rate
+                    prompt = processor.apply_chat_template(
+                        messages, add_generation_prompt=True, tokenize=False
+                    )
+                    inputs = processor(
+                        text=prompt,
+                        audio=[wave],
+                        return_tensors="pt",
+                        add_special_tokens=False,
+                    ).to(model.device)
+                else:
+                    inputs = processor.apply_chat_template(
+                        messages,
+                        add_generation_prompt=True,
+                        tokenize=True,
+                        return_dict=True,
+                        return_tensors="pt",
+                    ).to(model.device)
+                ids = inputs.input_ids[0].tolist()
+                with torch.inference_mode():
+                    output = model.generate(**inputs, do_sample=False, max_new_tokens=4)
+                generated = output[0, len(ids) :].tolist()
+            else:
+                items = [
+                    item
+                    if item["type"] == "text"
+                    else {
+                        "type": item["type"] + "_url",
+                        item["type"] + "_url": {"url": item["path"]},
+                    }
+                    for item in content
+                ]
+                row = model.chat(messages=[[{"role": "user", "content": items}]])[0]
+                ids = row.prompt_token_ids
+                generated = row.outputs[0].token_ids
+            record = {"input_ids": ids, "generated_ids": generated}
+            records.append(record)
+            print(idx, generated, flush=True)
+            if not args.reference:
+                assert record == expected[idx], (
+                    f"case {idx}: input match {ids == expected[idx]['input_ids']}, expected {expected[idx]['generated_ids']}, got {generated}"
+                )
         if args.reference:
-            messages = [{"role": "user", "content": content}]
-            inputs = processor.apply_chat_template(
-                messages,
-                add_generation_prompt=True,
-                tokenize=True,
-                return_dict=True,
-                return_tensors="pt",
-            ).to(model.device)
-            ids = inputs.input_ids[0].tolist()
-            with torch.inference_mode():
-                output = model.generate(**inputs, do_sample=False, max_new_tokens=4)
-            generated = output[0, len(ids) :].tolist()
-        else:
-            items = [
-                item
-                if item["type"] == "text"
-                else {
-                    "type": item["type"] + "_url",
-                    item["type"] + "_url": {"url": item["path"]},
-                }
-                for item in content
-            ]
-            row = model.chat(messages=[[{"role": "user", "content": items}]])[0]
-            ids = row.prompt_token_ids
-            generated = row.outputs[0].token_ids
-        record = {"input_ids": ids, "generated_ids": generated}
-        records.append(record)
-        print(idx, generated, flush=True)
+            args.results.write_text(json.dumps(records))
+    finally:
         if not args.reference:
-            assert record == expected[idx], (
-                f"case {idx}: input match {ids == expected[idx]['input_ids']}, expected {expected[idx]['generated_ids']}, got {generated}"
-            )
-    if args.reference:
-        args.results.write_text(json.dumps(records))
-    else:
-        model.close()
+            model.close()
+            guard.stop()
 
 
 if __name__ == "__main__":
@@ -131,4 +162,13 @@ if __name__ == "__main__":
     parser.add_argument("--model", required=True)
     parser.add_argument("--results", type=Path, required=True)
     parser.add_argument("--reference", action="store_true")
-    run(parser.parse_args())
+    parser.add_argument(
+        "--cases",
+        nargs="+",
+        type=int,
+        help="Select existing case indices for native regression",
+    )
+    args = parser.parse_args()
+    if args.reference and args.cases is not None:
+        parser.error("Reference generation requires the full case list")
+    run(args)

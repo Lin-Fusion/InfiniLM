@@ -1,4 +1,5 @@
 #include "gemma4_for_conditional_generation.hpp"
+#include "gemma4_media_probe.hpp"
 
 #include "../../cache/kv_cache.hpp"
 #include "../../engine/distributed/communication_group.hpp"
@@ -44,6 +45,17 @@ Gemma4Model::Gemma4Model(infinilm::runtime::Runtime &runtime,
                          const Gemma4ParsedConfig &parsed_config,
                          const engine::distributed::RankInfo &rank_info,
                          backends::AttentionBackend attention_backend) {
+    if (parsed_config.audio) {
+        const auto &a = *parsed_config.audio;
+        audio_ = bind_child("audio_tower", std::make_shared<Gemma4AudioEncoder>(runtime, a, model_config->get_dtype()));
+        embed_audio_ = bind_child("embed_audio", std::make_shared<Gemma4MediaProjector>(runtime, a.output, parsed_config.hidden_size, a.eps, model_config->get_dtype()));
+    }
+    if (parsed_config.vision) {
+        const auto &v = *parsed_config.vision;
+        const auto dtype = model_config->get_dtype();
+        vision_ = bind_child("vision_tower", std::make_shared<Gemma4VisionEncoder>(runtime, v, dtype));
+        embed_vision_ = bind_child("embed_vision", std::make_shared<Gemma4MediaProjector>(runtime, v.hidden, parsed_config.hidden_size, v.eps, dtype));
+    }
     language_model_ = this->bind_child(
         "language_model",
         std::make_shared<Gemma4TextModel>(
@@ -53,7 +65,34 @@ Gemma4Model::Gemma4Model(infinilm::runtime::Runtime &runtime,
 infinilm::runtime::Tensor Gemma4Model::forward(
     const InfinilmModel::Input &input,
     infinilm::global_state::ForwardContext &forward_context) const {
-    return language_model_->forward(input, forward_context);
+    const size_t images = input.pixel_values ? input.pixel_values->size() : 0;
+    if (!images && input.audio_features.empty()) {
+        return language_model_->forward(input, forward_context);
+    }
+    if (images && (!vision_ || !input.visual_token_ranges || input.visual_token_ranges->size() != 2 * images)) {
+        throw std::invalid_argument("Gemma4 vision needs a token range per image");
+    }
+    auto packed = input;
+    auto &rt = forward_context.require_runtime();
+    for (size_t i = 0; i < images; ++i) {
+        auto features = embed_vision_->forward(rt, vision_->forward(rt, input.pixel_values->at(i)));
+        sample_media_stage(rt, "vision_projector", features);
+        auto start = input.visual_token_ranges->at(2 * i), end = input.visual_token_ranges->at(2 * i + 1);
+        if (end < start || end - start != features->size(0)) {
+            throw std::invalid_argument("Gemma4 image placeholder count mismatch");
+        }
+        packed.multimodal_embeddings.emplace_back(start, features);
+    }
+    for (const auto &[start, mel] : input.audio_features) {
+        if (!audio_) {
+            throw std::invalid_argument("Gemma4 checkpoint has no audio encoder");
+        }
+        auto features = embed_audio_->forward(rt, audio_->forward(rt, mel));
+        sample_media_stage(rt, "audio_projector", features);
+        packed.multimodal_embeddings.emplace_back(start, features);
+    }
+    std::sort(packed.multimodal_embeddings.begin(), packed.multimodal_embeddings.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+    return language_model_->forward(packed, forward_context);
 }
 
 Gemma4ForConditionalGeneration::Gemma4ForConditionalGeneration(

@@ -285,6 +285,7 @@ inline void bind_infer_engine(py::module &m) {
             py::arg("visual_token_ranges") = std::nullopt,
             py::arg("target_hidden_states") = std::nullopt,
             py::arg("sample_all_positions") = false)
+        .def_readwrite("audio_features", &InferEngine::Input::audio_features)
         .def_readwrite("multimodal_embeddings", &InferEngine::Input::multimodal_embeddings)
         .def_readwrite("input_ids", &InferEngine::Input::input_ids)
         .def_readwrite("position_ids", &InferEngine::Input::position_ids)

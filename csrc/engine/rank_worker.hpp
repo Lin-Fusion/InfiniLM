@@ -101,6 +101,8 @@ public:
 
         /// Projected media features [tokens, hidden], with their offsets in the prefill row.
         std::vector<std::pair<size_t, infinilm::runtime::Tensor>> multimodal_embeddings;
+        /// Unpadded processor features [frames, mel_bins] and their prefill offsets.
+        std::vector<std::pair<size_t, infinilm::runtime::Tensor>> audio_features;
 
         infinilm::InfinilmModel::Input to_model_input(
             infinilm::runtime::Device device,

@@ -345,6 +345,7 @@ class InferEngine(_infinilm.InferEngine):
         random_values=None,
         sampling_rows=None,
         nsa_owner_snapshot=None,
+        audio_features=None,
     ):
         def unwrap_tensor(tensor):
             return (
@@ -408,6 +409,10 @@ class InferEngine(_infinilm.InferEngine):
             nsa_owner_snapshot=nsa_owner_snapshot,
         )
 
+        if audio_features:
+            native_input.audio_features = [
+                (offset, unwrap_tensor(features)) for offset, features in audio_features
+            ]
         if multimodal_embeddings:
             native_input.multimodal_embeddings = [
                 (offset, unwrap_tensor(features))
@@ -442,6 +447,7 @@ class InferEngine(_infinilm.InferEngine):
         random_values=None,
         sampling_rows=None,
         nsa_owner_snapshot=None,
+        audio_features=None,
     ):
         try:
             # TODO: Remove `_underlying` and simplify the corresponding code.
@@ -511,6 +517,7 @@ class InferEngine(_infinilm.InferEngine):
                         image_req_ids=image_req_ids,
                         visual_token_ranges=visual_token_ranges,
                         multimodal_embeddings=multimodal_embeddings,
+                        audio_features=audio_features,
                         target_hidden_states=target_hidden_states,
                         temperature=temperature,
                         top_k=top_k,
@@ -549,6 +556,7 @@ class InferEngine(_infinilm.InferEngine):
         top_k=None,
         top_p=None,
         nsa_owner_snapshot=None,
+        audio_features=None,
     ):
         try:
             output = super().forward(
@@ -567,6 +575,7 @@ class InferEngine(_infinilm.InferEngine):
                     image_req_ids=image_req_ids,
                     visual_token_ranges=visual_token_ranges,
                     multimodal_embeddings=multimodal_embeddings,
+                    audio_features=audio_features,
                     target_hidden_states=target_hidden_states,
                     sample_all_positions=sample_all_positions,
                     temperature=temperature,

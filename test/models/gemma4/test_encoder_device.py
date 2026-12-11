@@ -5,7 +5,7 @@ from collections import Counter
 
 import numpy as np
 import torch
-from infinilm.processors.gemma4_media import Gemma4MediaEncoder
+from hf_media_reference import Gemma4MediaEncoder
 from infinilm.processors.gemma4_processor import Gemma4Processor
 from PIL import Image
 from torch.utils._python_dispatch import TorchDispatchMode

@@ -448,6 +448,9 @@ InferEngine::Input::to_model_input(
             : to_device(target_hidden_states),
         sample_all_positions};
     input.logical_kv_upper_bound = logical_kv_upper_bound;
+    for (const auto &[offset, features] : audio_features) {
+        input.audio_features.emplace_back(offset, to_device(features).value());
+    }
     for (const auto &[offset, features] : multimodal_embeddings) {
         if (!features || features->device() != device) {
             throw std::invalid_argument("projected media features must reside on the worker device");

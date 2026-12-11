@@ -59,6 +59,44 @@ Gemma4ParsedConfig parse_gemma4_config(const infinilm::config::ModelConfig &mode
     const nlohmann::json &text = resolve_text_json(root);
 
     Gemma4ParsedConfig cfg;
+    if (root.contains("vision_config") && !root.at("vision_config").is_null()) {
+        const auto &v = root.at("vision_config");
+        const auto &rope = v.at("rope_parameters");
+        if (v.value("hidden_activation", std::string("gelu_pytorch_tanh")) != "gelu_pytorch_tanh"
+            || v.value("attention_bias", false)
+            || (rope.at("rope_type") != "default" && rope.at("rope_type") != "axial")) {
+            throw std::invalid_argument("Unsupported Gemma4 vision activation, attention bias or rope type");
+        }
+        cfg.vision = Gemma4VisionConfig{
+            require_positive_size(v, "hidden_size"), require_positive_size(v, "intermediate_size"),
+            require_positive_size(v, "num_hidden_layers"), require_positive_size(v, "num_attention_heads"),
+            require_positive_size(v, "num_key_value_heads"), require_positive_size(v, "head_dim"),
+            require_positive_size(v, "patch_size"), require_positive_size(v, "pooling_kernel_size"),
+            require_positive_size(v, "position_embedding_size"), v.at("rms_norm_eps").get<double>(),
+            rope.at("rope_theta").get<double>(), v.at("use_clipped_linears").get<bool>(),
+            v.value("standardize", false)};
+        if (cfg.vision->head_dim % 4 || cfg.vision->heads % cfg.vision->kv_heads || cfg.vision->eps <= 0 || cfg.vision->theta <= 0) {
+            throw std::invalid_argument("Invalid Gemma4 vision attention dimensions or normalization parameters");
+        }
+    }
+    if (root.value("has_audio", true) && root.contains("audio_config") && !root.at("audio_config").is_null()) {
+        const auto &a = root.at("audio_config");
+        const auto channels = a.at("subsampling_conv_channels").get<std::vector<int64_t>>();
+        if (channels.size() != 2 || channels[0] <= 0 || channels[1] <= 0 || a.at("hidden_act") != "silu") {
+            throw std::invalid_argument("Unsupported Gemma4 audio convolution or activation");
+        }
+        cfg.audio = Gemma4AudioConfig{require_positive_size(a, "hidden_size"), require_positive_size(a, "num_hidden_layers"),
+                                      require_positive_size(a, "num_attention_heads"), require_positive_size(a, "output_proj_dims"),
+                                      static_cast<size_t>(channels[0]), static_cast<size_t>(channels[1]), require_positive_size(a, "conv_kernel_size"),
+                                      require_positive_size(a, "attention_chunk_size"), require_positive_size(a, "attention_context_left") - 1,
+                                      get_nonnegative_size_or(a, "attention_context_right", 0), get_nonnegative_size_or(a, "subsampling_conv_kernel_size", 3),
+                                      get_nonnegative_size_or(a, "subsampling_conv_stride", 2), a.at("rms_norm_eps"), a.at("attention_logit_cap"),
+                                      a.at("attention_invalid_logits_value"), a.at("gradient_clipping"), a.at("residual_weight"), a.at("use_clipped_linears")};
+        auto &ac = *cfg.audio;
+        if (ac.hidden % ac.heads || ac.hidden % 2 || !ac.stride || !(ac.subsample_kernel % 2) || ac.channel0 / ac.stride / ac.stride == 0 || ac.cap <= 0 || ac.eps <= 0) {
+            throw std::invalid_argument("Invalid Gemma4 audio configuration");
+        }
+    }
     cfg.vocab_size = require_positive_size(text, "vocab_size");
     cfg.hidden_size = require_positive_size(text, "hidden_size");
     cfg.num_hidden_layers = require_positive_size(text, "num_hidden_layers");

@@ -1,4 +1,5 @@
 #include "gemma4_text.hpp"
+#include "gemma4_media_probe.hpp"
 
 #include "../../engine/distributed/communication_group.hpp"
 #include "../../execution/submit.hpp"
@@ -316,6 +317,9 @@ infinilm::runtime::Tensor Gemma4TextModel::forward(
         previous_end = offset + features->size(0);
     }
 
+    if (!input.multimodal_embeddings.empty()) {
+        sample_media_stage(runtime, "merged", inputs_embeds);
+    }
     std::optional<infinilm::runtime::Tensor> per_layer_inputs;
     if (parsed_config_.hidden_size_per_layer_input > 0) {
         per_layer_inputs = compute_per_layer_inputs_(runtime, input_ids, inputs_embeds);

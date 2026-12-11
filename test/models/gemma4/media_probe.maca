@@ -1,0 +1,26 @@
+#include <cstdlib>
+#include <cuda_runtime.h>
+#include <fstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+// Test library only. Save a copy of the first observation of each stage.
+extern "C" void infinilm_gemma4_parity_sample(const char *name, const void *ptr, size_t count, void *stream) {
+    const char *dir = std::getenv("GEMMA4_PARITY_DIR");
+    if (!dir) {
+        throw std::runtime_error("GEMMA4_PARITY_DIR is required");
+    }
+    std::string path = std::string(dir) + "/" + name + ".bf16";
+    if (std::ifstream(path).good()) {
+        return;
+    }
+    std::vector<unsigned short> host(count);
+    if (cudaStreamSynchronize(static_cast<cudaStream_t>(stream)) != cudaSuccess || cudaMemcpy(host.data(), ptr, count * 2, cudaMemcpyDeviceToHost) != cudaSuccess) {
+        throw std::runtime_error("C550 parity sample transfer failed");
+    }
+    std::ofstream out(path, std::ios::binary);
+    if (!out.write(reinterpret_cast<const char *>(host.data()), count * 2)) {
+        throw std::runtime_error("C550 parity sample write failed");
+    }
+}

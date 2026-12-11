@@ -10,7 +10,9 @@
     ]
   },
   "cast": {
-    "public_api_only": true
+    "implementations": [
+      0
+    ]
   },
   "cat": {
     "public_api_only": true
@@ -21,8 +23,15 @@
   "chunk_gated_delta_rule": {
     "public_api_only": true
   },
+  "clamp": {
+    "implementations": [
+      0
+    ]
+  },
   "convolution": {
-    "public_api_only": true
+    "implementations": [
+      0
+    ]
   },
   "copy": {
     "implementations": [
@@ -70,7 +79,9 @@
     "public_api_only": true
   },
   "layer_norm": {
-    "public_api_only": true
+    "implementations": [
+      0
+    ]
   },
   "mamba_selective_scan": {
     "public_api_only": true
@@ -114,7 +125,9 @@
     "public_api_only": true
   },
   "relu": {
-    "public_api_only": true
+    "implementations": [
+      0
+    ]
   },
   "reshape_and_cache_flash": {
     "public_api_only": true
@@ -141,7 +154,9 @@
     ]
   },
   "silu": {
-    "public_api_only": true
+    "implementations": [
+      0
+    ]
   },
   "silu_and_mul": {
     "implementations": [
@@ -154,7 +169,9 @@
     ]
   },
   "sum": {
-    "public_api_only": true
+    "implementations": [
+      0
+    ]
   },
   "take": {
     "public_api_only": true

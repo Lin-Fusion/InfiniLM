@@ -5,8 +5,10 @@
 #include "../../layers/moe/ep/ep_config.hpp"
 #include "../../weights/weights.hpp"
 #include "../infinilm_model.hpp"
+#include "gemma4_audio.hpp"
 #include "gemma4_config.hpp"
 #include "gemma4_text.hpp"
+#include "gemma4_vision.hpp"
 #include "runtime/tensor.hpp"
 #include <memory>
 #include <optional>
@@ -28,6 +30,10 @@ public:
                                       infinilm::global_state::ForwardContext &forward_context) const;
 
 private:
+    std::shared_ptr<Gemma4AudioEncoder> audio_;
+    std::shared_ptr<Gemma4MediaProjector> embed_audio_;
+    std::shared_ptr<Gemma4VisionEncoder> vision_;
+    std::shared_ptr<Gemma4MediaProjector> embed_vision_;
     std::shared_ptr<Gemma4TextModel> language_model_;
 };
 

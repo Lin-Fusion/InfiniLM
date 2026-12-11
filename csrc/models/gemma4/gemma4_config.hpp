@@ -48,7 +48,22 @@ struct Gemma4LayerSpec {
     }
 };
 
+struct Gemma4VisionConfig {
+    size_t hidden, intermediate, layers, heads, kv_heads, head_dim, patch, pool, positions;
+    double eps, theta;
+    bool clipped, standardize;
+};
+
+struct Gemma4AudioConfig {
+    size_t hidden, layers, heads, output, channel0, channel1, kernel, chunk, left, right;
+    size_t subsample_kernel, stride;
+    double eps, cap, invalid, clip, residual;
+    bool clipped;
+};
+
 struct Gemma4ParsedConfig {
+    std::optional<Gemma4AudioConfig> audio;
+    std::optional<Gemma4VisionConfig> vision;
     size_t vocab_size{0};
     size_t hidden_size{0};
     size_t num_hidden_layers{0};
