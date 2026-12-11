@@ -1,6 +1,7 @@
 #include "gemma4_attention.hpp"
 #include "gemma4_media_ops.hpp"
 #include <base/cos.h>
+#include <base/embedding.h>
 #include <base/exp.h>
 #include <base/fill.h>
 #include <base/pow.h>
@@ -86,6 +87,25 @@ Gemma4RotaryEmbedding::Gemma4RotaryEmbedding(runtime::Runtime &rt, size_t dim, s
         run<infini::ops::Fill>(rt, inactive, 0., inactive);
     }
     table_ = position_table(rt, inv, max_len, dtype, false);
+}
+
+runtime::Tensor Gemma4RotaryEmbedding::rotate_text(Runtime &rt, const Tensor &x, const Tensor &positions) const {
+    // HF eager rounds the two products to the model dtype before adding.
+    const size_t dim = table_->size(1), half = dim / 2;
+    const auto count = positions->numel();
+    auto trig = Tensor::empty(rt, {count, dim}, x->dtype());
+    run<infini::ops::Embedding>(rt, positions->view({count}), table_, trig);
+    auto by_head = trig->view({x->size(0), x->size(1), 1, dim});
+    auto cos = by_head->narrow({{3, 0, half}});
+    auto sin = by_head->narrow({{3, half, half}});
+    auto left = x->narrow({{3, 0, half}});
+    auto right = x->narrow({{3, half, half}});
+    auto a = add(rt, multiply(rt, left, cos), multiply(rt, right, sin), -1.);
+    auto b = add(rt, multiply(rt, right, cos), multiply(rt, left, sin));
+    auto out = Tensor::empty(rt, x->shape(), x->dtype());
+    out->narrow({{3, 0, half}})->copy_from(rt, a);
+    out->narrow({{3, half, half}})->copy_from(rt, b);
+    return out;
 }
 
 infinilm::runtime::Tensor Gemma4RotaryEmbedding::forward(infinilm::runtime::Runtime &runtime,

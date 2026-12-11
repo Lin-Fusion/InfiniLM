@@ -293,7 +293,7 @@ infinilm::runtime::Tensor Gemma4TextAttention::forward_static_(
 
     auto q = reshape_and_norm_heads_(
         runtime, q_proj_->forward(runtime, hidden_mut), batch_size, seq_len, num_heads_, *q_norm_);
-    q = rotary_emb_->forward(runtime, q, pos_ids);
+    q = rotary_emb_->rotate_text(runtime, q, pos_ids);
 
     const size_t kv_layer_idx = spec_.is_kv_shared() ? spec_.kv_source_layer_idx : spec_.layer_idx;
     if (kv_layer_idx >= forward_context.kv_cache_vec.size()) {
@@ -319,7 +319,7 @@ infinilm::runtime::Tensor Gemma4TextAttention::forward_static_(
         auto v_raw = spec_.use_k_eq_v ? k_raw : v_proj_->forward(runtime, hidden_mut);
 
         auto k = reshape_and_norm_heads_(runtime, k_raw, batch_size, seq_len, num_kv_heads_, *k_norm_);
-        k = rotary_emb_->forward(runtime, k, pos_ids);
+        k = rotary_emb_->rotate_text(runtime, k, pos_ids);
         auto k_bhsd = k->permute({0, 2, 1, 3});
 
         auto v_3d = v_raw->view({batch_size * seq_len, num_kv_heads_, head_dim_});
