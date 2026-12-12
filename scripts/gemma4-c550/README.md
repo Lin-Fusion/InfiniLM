@@ -7,7 +7,7 @@
 ~~~bash
 test -d "$INFINI_ROOT"
 export INFINILM_CXX11_ABI="$(python -c 'import torch; print(int(torch._C._GLIBCXX_USE_CXX11_ABI))')"
-xmake f -y -m release --cxx11-abi="$INFINILM_CXX11_ABI" --capability-profile=release
+xmake f -y -m release --cxx11-abi="$INFINILM_CXX11_ABI"
 python -m pip install -e . --no-build-isolation
 ~~~
 

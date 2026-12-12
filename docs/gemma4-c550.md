@@ -37,3 +37,24 @@ The table uses paths relative to InfiniOps src/native/cuda/. Upstream methods ar
 | metax/ops/pow/kernel.h · Pow(x,exponent,out) | Transformers src/transformers/modeling_rope_utils.py, default and proportional inverse frequencies | x shape, FP32 | Scalar or same-shape exponent. Compute powers before reciprocals, zero inactive frequencies. |
 | metax/ops/{exp,sin,cos}/kernel.h · Exp/Sin/Cos(x,out) | Gemma4AudioRelPositionalEncoding.forward, Gemma4VisionRotaryEmbedding.forward | x shape and dtype, FP32/BF16 | Compute elementwise in FP32 before casting. The model assembles axial rotations. |
 | metax/ops/softplus/kernel.h · Softplus(x,beta,threshold,out) | Gemma4AudioAttention.forward | [head_dim], BF16 for query scaling | Return x above the scaled threshold. Use beta 1 and threshold 20 before casting to FP32. |
+
+## Configuration contract test
+
+The parser accepts sparse Transformers per_layer_config objects keyed by decimal layer index. Only head_dim and num_key_value_heads can be overridden. Missing values inherit the global settings. Shared layers must have the same head count and width as their producer. Rotary tables are shared by attention type and width. When KV heads are fewer than TP ranks, adjacent ranks share the same projection shard.
+
+Run from the repository root with the installed SDK. This test reads the serialized Transformers config directly without constructing a model or loading weights.
+
+~~~bash
+g++ -std=c++17 -pthread -Icsrc -Ithird_party/json/include -Ithird_party/spdlog/include \
+    -I"$INFINI_ROOT/include" -I"$INFINI_ROOT/include/infiniccl" \
+    test/models/gemma4/test_config.cpp csrc/models/gemma4/gemma4_config.cpp -o /tmp/gemma4_config_test
+python - <<'PY' | /tmp/gemma4_config_test
+from transformers import Gemma4TextConfig
+cfg = Gemma4TextConfig(
+    num_hidden_layers=3, layer_types=["full_attention", "sliding_attention", "full_attention"],
+    num_attention_heads=4, num_key_value_heads=2, num_global_key_value_heads=1,
+    head_dim=64, global_head_dim=128, attention_k_eq_v=True, hidden_size_per_layer_input=0,
+)
+print(cfg.to_json_string(use_diff=False))
+PY
+~~~
