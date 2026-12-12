@@ -1350,37 +1350,37 @@ def _gemma4_cfg_get(cfg, key, default=None):
 def _remap_gemma4(state_dict, config=None, defer_tie: bool = False):
     """Bind text and media checkpoint keys to their native modules."""
     text_cfg = _resolve_gemma4_text_config(config)
-    num_hidden_layers = int(_gemma4_cfg_get(text_cfg, "num_hidden_layers", 0) or 0)
-    num_kv_shared = int(_gemma4_cfg_get(text_cfg, "num_kv_shared_layers", 0) or 0)
-    first_shared_layer = (
-        num_hidden_layers - num_kv_shared if num_hidden_layers > 0 else 10**9
-    )
-
-    shared_drop_suffixes = {
-        "k_proj.weight",
-        "v_proj.weight",
-        "k_norm.weight",
-        "v_norm.weight",
-        "k_proj.bias",
-        "v_proj.bias",
-    }
-
-    remapped = {}
-    for key, tensor in state_dict.items():
-        if key.startswith("model.language_model.layers."):
+    # defer_tie is part of the remapper protocol. The native tied head
+    # always projects with the embedding weight, even during streaming.
+    num_kv_shared = _gemma4_cfg_get(text_cfg, "num_kv_shared_layers", 0)
+    if type(num_kv_shared) is not int or num_kv_shared < 0:
+        raise ValueError("Gemma4 num_kv_shared_layers must be a nonnegative integer")
+    remapped = dict(state_dict)
+    if num_kv_shared:
+        depth = _gemma4_cfg_get(text_cfg, "num_hidden_layers")
+        if type(depth) is not int or not num_kv_shared < depth:
+            raise ValueError(
+                "Gemma4 requires 0 < num_kv_shared_layers < num_hidden_layers"
+            )
+        first_shared = depth - num_kv_shared
+        for key in state_dict:
+            if not key.startswith("model.language_model.layers."):
+                continue
             parts = key.split(".", 5)
-            # Expected format: model.language_model.layers.<idx>.self_attn.<param>
-            if len(parts) == 6 and parts[4] == "self_attn":
-                try:
-                    layer_idx = int(parts[3])
-                except ValueError:
-                    layer_idx = -1
-                if layer_idx >= first_shared_layer and parts[5] in shared_drop_suffixes:
-                    continue
-        remapped[key] = tensor
+            if len(parts) != 6 or parts[4] != "self_attn":
+                continue
+            if not parts[3].isdecimal() or int(parts[3]) >= depth:
+                raise ValueError(f"Invalid Gemma4 layer index in {key}")
+            if int(parts[3]) >= first_shared and parts[5] in {
+                "k_proj.weight",
+                "v_proj.weight",
+                "k_norm.weight",
+                "v_norm.weight",
+                "k_proj.bias",
+                "v_proj.bias",
+            }:
+                del remapped[key]
 
-    # The native tied head projects directly with the embedding weight.
-    # It has no separate load target, including for non-streaming callers.
     tie_flag = _gemma4_cfg_get(text_cfg, "tie_word_embeddings", None)
     if tie_flag is None:
         tie_flag = _gemma4_cfg_get(config, "tie_word_embeddings", True)
