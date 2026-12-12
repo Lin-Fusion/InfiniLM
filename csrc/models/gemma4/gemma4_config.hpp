@@ -35,6 +35,9 @@ struct Gemma4LayerSpec {
     size_t kv_source_layer_idx{0};
     bool use_k_eq_v{false};
 
+    // Adjacent TP ranks share a projection shard when heads are replicated.
+    size_t kv_shards(size_t tp) const;
+
     bool is_kv_shared() const noexcept {
         return kv_source_layer_idx != layer_idx;
     }

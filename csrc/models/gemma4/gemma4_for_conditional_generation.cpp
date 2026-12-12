@@ -183,9 +183,11 @@ Gemma4ForConditionalGeneration::Gemma4ForConditionalGeneration(
     try {
         model_config_ = model_config;
         parsed_config_ = parse_gemma4_config(*model_config_);
-        const auto tp = static_cast<size_t>(rank_info.tp_size);
-        if (parsed_config_.vision_bidirectional && (tp == 0 || parsed_config_.num_attention_heads % tp || parsed_config_.num_key_value_heads % tp || parsed_config_.num_global_key_value_heads % tp)) {
-            throw std::invalid_argument("Gemma4 TP must divide query, local KV and global KV head counts");
+        if (rank_info.tp_size <= 0 || parsed_config_.num_attention_heads % rank_info.tp_size) {
+            throw std::invalid_argument("Gemma4 query heads must be divisible by a positive TP size");
+        }
+        for (const auto &layer : parsed_config_.layers) {
+            layer.kv_shards(rank_info.tp_size);
         }
         const auto dtype = model_config_->get_dtype();
         const auto head_output_dtype = resolve_lm_head_output_dtype(*model_config_, runtime.device(), dtype);

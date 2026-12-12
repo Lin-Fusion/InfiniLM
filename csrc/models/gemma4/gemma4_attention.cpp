@@ -23,25 +23,6 @@ namespace infinilm::models::gemma4 {
 
 namespace {
 
-std::shared_ptr<infinilm::layers::linear::BaseLinear> make_kv_projection(
-    infinilm::runtime::Runtime &runtime,
-    size_t in_features,
-    size_t kv_heads_total,
-    size_t head_dim,
-    bool bias,
-    infinilm::runtime::DataType dtype,
-    const engine::distributed::RankInfo &rank_info) {
-    const size_t tp_size = static_cast<size_t>(rank_info.tp_size);
-    const size_t out_features = kv_heads_total * head_dim;
-    if (tp_size > 1 && kv_heads_total >= tp_size) {
-        return std::make_shared<infinilm::layers::linear::ColumnParallelLinear>(
-            runtime, in_features, out_features, bias, dtype, rank_info.tp_rank, rank_info.tp_size);
-    }
-    // When kv_heads_total == 1 (or < tp_size), keep full KV projection replicated on every rank.
-    return std::make_shared<infinilm::layers::linear::ReplicatedLinear>(
-        runtime, in_features, out_features, bias, dtype);
-}
-
 void copy_kv_slice_into_cache(infinilm::runtime::Runtime &runtime,
                               const infinilm::runtime::Tensor &src_bhsd,
                               infinilm::runtime::Tensor &kv_cache,
@@ -212,18 +193,9 @@ Gemma4TextAttention::Gemma4TextAttention(infinilm::runtime::Runtime &runtime,
     if (!rotary_emb_) {
         throw std::invalid_argument("Gemma4TextAttention requires non-null rotary embedding");
     }
-    const size_t tp_size = static_cast<size_t>(rank_info.tp_size);
-    if (parsed_config.num_attention_heads % tp_size != 0) {
-        throw std::invalid_argument("Gemma4TextAttention: num_attention_heads must divide tp_size");
-    }
-    if (spec_.num_kv_heads >= tp_size && spec_.num_kv_heads % tp_size != 0) {
-        throw std::invalid_argument("Gemma4TextAttention: num_kv_heads must divide tp_size");
-    }
-    num_heads_ = parsed_config.num_attention_heads / tp_size;
-    num_kv_heads_ = spec_.num_kv_heads >= tp_size ? (spec_.num_kv_heads / tp_size) : spec_.num_kv_heads;
-    if (num_heads_ % num_kv_heads_ != 0) {
-        throw std::invalid_argument("Gemma4TextAttention: local num_heads must divide num_kv_heads");
-    }
+    const auto shards = spec_.kv_shards(rank_info.tp_size);
+    num_heads_ = parsed_config.num_attention_heads / rank_info.tp_size;
+    num_kv_heads_ = spec_.num_kv_heads / shards;
 
     const auto dtype = rotary_emb_->dtype();
     const bool bias = parsed_config.attention_bias;
@@ -239,9 +211,14 @@ Gemma4TextAttention::Gemma4TextAttention(infinilm::runtime::Runtime &runtime,
             runtime, head_dim_, parsed_config.rms_norm_eps, dtype));
 
     if (!spec_.is_kv_shared()) {
+        const auto shard_rank = rank_info.tp_rank / (rank_info.tp_size / shards);
+        auto make_kv_projection = [&] {
+            return std::make_shared<infinilm::layers::linear::ColumnParallelLinear>(
+                runtime, hidden_size_, spec_.num_kv_heads * head_dim_, bias, dtype, shard_rank, shards);
+        };
         k_proj_ = this->bind_child(
             "k_proj",
-            make_kv_projection(runtime, hidden_size_, spec_.num_kv_heads, head_dim_, bias, dtype, rank_info));
+            make_kv_projection());
         k_norm_ = this->bind_child(
             "k_norm",
             std::make_shared<infinilm::layers::RMSNorm>(
@@ -249,7 +226,7 @@ Gemma4TextAttention::Gemma4TextAttention(infinilm::runtime::Runtime &runtime,
         if (!spec_.use_k_eq_v) {
             v_proj_ = this->bind_child(
                 "v_proj",
-                make_kv_projection(runtime, hidden_size_, spec_.num_kv_heads, head_dim_, bias, dtype, rank_info));
+                make_kv_projection());
         }
         v_norm_ = std::make_shared<Gemma4ScaleFreeRMSNorm>(runtime, head_dim_, parsed_config.rms_norm_eps, dtype);
     }

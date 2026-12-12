@@ -60,6 +60,13 @@ double get_double_or(const nlohmann::json &obj, const char *key, double default_
 
 } // namespace
 
+size_t Gemma4LayerSpec::kv_shards(size_t tp) const {
+    if (!tp || !num_kv_heads || (num_kv_heads < tp ? tp % num_kv_heads : num_kv_heads % tp)) {
+        throw std::invalid_argument("Gemma4 KV heads and TP size must divide one another at layer " + std::to_string(layer_idx));
+    }
+    return std::min(tp, num_kv_heads);
+}
+
 Gemma4ParsedConfig parse_gemma4_config(const infinilm::config::ModelConfig &model_config) {
     const nlohmann::json &root = model_config.get_config_json();
     const nlohmann::json &text = resolve_text_json(root);
