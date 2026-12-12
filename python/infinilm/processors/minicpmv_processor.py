@@ -68,7 +68,11 @@ class MiniCPMVProcessor(InfinilmProcessor):
 
         For text-only input, result only contains 'input_ids' and 'attention_mask'.
         """
-        if not images and not videos and not audios:
+        if audios:
+            raise NotImplementedError(
+                "This vision processor does not support audio input"
+            )
+        if not images and not videos:
             return self.tokenizer(prompt, return_tensors=return_tensors, **kwargs)
 
         results = self.processor(

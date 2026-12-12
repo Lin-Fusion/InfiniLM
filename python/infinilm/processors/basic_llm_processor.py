@@ -14,7 +14,13 @@ class BasicLLMProcessor(InfinilmProcessor):
         )
 
     @override
-    def __call__(self, prompt: str, return_tensors: str = None, **kwargs) -> dict:
+    def __call__(
+        self, prompt: str, return_tensors: str = None, *, audios=None, **kwargs
+    ) -> dict:
+        if audios:
+            raise NotImplementedError(
+                "This text processor does not support audio input"
+            )
         # add_special_tokens=False Prevent duplicate BOS token for Llama-3/3.1 models.
         # The `prompt` string here is already rendered by `apply_chat_template(tokenize=False)`,
         # which explicitly includes the `<|begin_of_text|>` (BOS) token at the start.

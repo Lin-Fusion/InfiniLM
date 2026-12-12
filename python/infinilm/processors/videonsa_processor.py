@@ -146,6 +146,8 @@ class VideoNSAProcessor(InfinilmProcessor):
         return_tensors: str = None,
         **kwargs,
     ) -> dict:
+        if audios:
+            raise NotImplementedError("VideoNSA does not support audio input")
         results = self.processor(
             text=prompt,
             images=images or None,

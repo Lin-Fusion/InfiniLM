@@ -53,7 +53,11 @@ class Qwen35Processor(BasicLLMProcessor):
         return_tensors: str = None,
         **kwargs,
     ) -> dict:
-        if not images and not videos and not audios:
+        if audios:
+            raise NotImplementedError(
+                "This vision processor does not support audio input"
+            )
+        if not images and not videos:
             return self.tokenizer(
                 prompt, return_tensors=return_tensors, add_special_tokens=False
             )
