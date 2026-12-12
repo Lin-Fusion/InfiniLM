@@ -319,7 +319,9 @@ infinilm::runtime::Tensor Gemma4TextAttention::forward_static_(
     const auto &meta = forward_context.attn_metadata;
     const size_t past_len = meta.first_past_sequence_length.value_or(0);
     const size_t total_len = meta.first_total_sequence_length.value_or(past_len + seq_len);
-    if (total_len != past_len + seq_len) {
+    // Shared layers may see only the final query of a multi-token prefill.
+    const bool last_query = spec_.is_kv_shared() && seq_len == 1 && total_len > past_len;
+    if (!last_query && total_len != past_len + seq_len) {
         throw std::invalid_argument("Gemma4TextAttention: total_len != past_len + seq_len");
     }
     if (total_len > kv_cache->size(3)) {
@@ -342,10 +344,11 @@ infinilm::runtime::Tensor Gemma4TextAttention::forward_static_(
         copy_kv_slice_into_cache(runtime, v_bhsd, kv_cache, 1, batch_size, past_len, seq_len);
     }
 
-    // Retain all keys needed by the oldest query token at `past_len` within the sliding window.
+    // A cropped query uses the same window as decode at the last position.
+    const size_t query_start = total_len - seq_len;
     size_t kv_start = 0;
-    if (spec_.is_sliding && spec_.sliding_window > 0 && (past_len + 1) > static_cast<size_t>(spec_.sliding_window)) {
-        kv_start = (past_len + 1) - static_cast<size_t>(spec_.sliding_window);
+    if (spec_.is_sliding && spec_.sliding_window > 0 && (query_start + 1) > static_cast<size_t>(spec_.sliding_window)) {
+        kv_start = (query_start + 1) - static_cast<size_t>(spec_.sliding_window);
     }
     const size_t kv_len = total_len - kv_start;
     const size_t n_rep = num_heads_ / num_kv_heads_;
@@ -405,7 +408,7 @@ infinilm::runtime::Tensor Gemma4TextAttention::forward_static_(
             std::optional<int>{}, std::optional<int>{}, scores);
 
         apply_sliding_causal_mask(
-            runtime, scores, seq_len, kv_len, past_len, kv_start, spec_.is_sliding, spec_.sliding_window, spec_.is_sliding ? visual_token_ranges : nullptr);
+            runtime, scores, seq_len, kv_len, query_start, kv_start, spec_.is_sliding, spec_.sliding_window, spec_.is_sliding ? visual_token_ranges : nullptr);
 
         infinilm::execution::submit<infini::ops::Softmax>(
             runtime, policy, infini::ops::Softmax::DefaultConfig(device_type),

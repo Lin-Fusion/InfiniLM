@@ -307,7 +307,7 @@ infinilm::runtime::Tensor Gemma4TextModel::forward(
     }
 
     const auto &input_ids = *input.input_ids;
-    const auto &positions = *input.position_ids;
+    auto positions = *input.position_ids;
 
     auto inputs_embeds = embed_tokens_->forward(runtime, input_ids);
     inputs_embeds = scale_tensor(runtime, inputs_embeds, std::sqrt(static_cast<double>(parsed_config_.hidden_size)));
@@ -334,7 +334,21 @@ infinilm::runtime::Tensor Gemma4TextModel::forward(
                            ? &input.visual_token_ranges.value()
                            : nullptr;
     auto hidden_states = std::move(inputs_embeds);
+    const bool last_only = parsed_config_.num_kv_shared_layers > 0 && !input.sample_all_positions
+                        && hidden_states->size(0) == 1 && hidden_states->size(1) > 1
+                        && (!input.input_offsets || input.input_offsets.value()->numel() == 2)
+                        && forward_context.attn_metadata.first_total_sequence_length.has_value();
     for (const auto &layer : layers_) {
+        if (last_only && layer->layer_idx() == parsed_config_.first_kv_shared_layer_idx) {
+            // All source layers have written their full K/V. Only the last query
+            // and its residual stream contribute to the requested logits.
+            const auto last = hidden_states->size(1) - 1;
+            hidden_states = hidden_states->narrow({{1, last, 1}});
+            positions = positions->narrow({{positions->ndim() - 1, last, 1}});
+            if (per_layer_inputs) {
+                per_layer_inputs = (*per_layer_inputs)->narrow({{1, last, 1}});
+            }
+        }
         std::optional<infinilm::runtime::Tensor> layer_ple;
         if (per_layer_inputs.has_value()) {
             layer_ple = (*per_layer_inputs)
