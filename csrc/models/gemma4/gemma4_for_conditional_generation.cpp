@@ -74,13 +74,16 @@ infinilm::runtime::Tensor Gemma4Model::forward(
     }
     std::vector<std::pair<size_t, infinilm::runtime::Tensor>> projected_features;
     auto &rt = forward_context.require_runtime();
-    for (size_t i = 0; i < images; ++i) {
-        auto features = embed_vision_->forward(rt, vision_->forward(rt, input.pixel_values->at(i), input.image_position_ids->at(i)));
-        auto start = input.visual_token_ranges->at(2 * i), end = input.visual_token_ranges->at(2 * i + 1);
-        if (end < start || end - start != features->size(0)) {
-            throw std::invalid_argument("Gemma4 image placeholder count mismatch");
+    if (images) {
+        const auto &ranges = *input.visual_token_ranges;
+        auto encoded = vision_->forward(rt, *input.pixel_values, *input.image_position_ids, ranges);
+        auto features = embed_vision_->forward(rt, encoded);
+        size_t offset = 0;
+        for (size_t i = 0; i < images; ++i) {
+            const auto start = ranges[2 * i], length = ranges[2 * i + 1] - start;
+            projected_features.emplace_back(start, features->narrow({{0, offset, length}}));
+            offset += length;
         }
-        projected_features.emplace_back(start, features);
     }
     for (const auto &[start, mel] : input.audio_features) {
         if (!audio_) {
