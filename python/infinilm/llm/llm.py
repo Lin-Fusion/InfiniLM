@@ -513,10 +513,6 @@ class LLMEngine:
         **kwargs,
     ) -> dict:
         """Process the input prompt and media into final model inputs."""
-        if audios and not getattr(self.processor, "supports_audio", False):
-            raise NotImplementedError(
-                "The model processor does not support audio input"
-            )
         encode_chat = getattr(self.processor, "encode_chat_inputs", None)
         if (
             chat_messages is not None

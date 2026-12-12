@@ -61,10 +61,11 @@ def _decode_local_audio(path, sample_rate):
 
 
 class Gemma4Processor(BasicLLMProcessor):
-    supports_audio = True
-
     def __init__(self, model_dir_path):
         self.config = AutoConfig.from_pretrained(model_dir_path)
+        self.supports_audio = getattr(
+            self.config, "audio_config", None
+        ) is not None and getattr(self.config, "has_audio", True)
         self.processor = AutoProcessor.from_pretrained(model_dir_path)
         self.tokenizer = self.processor.tokenizer
 
@@ -88,6 +89,8 @@ class Gemma4Processor(BasicLLMProcessor):
         if not images and not audios:
             return super().__call__(prompt, **kwargs)
         if audios:
+            if not self.supports_audio:
+                raise ValueError("Gemma4 checkpoint has no audio encoder")
             rate = self.processor.feature_extractor.sampling_rate
             audios = [
                 _decode_local_audio(Path(source), rate)
@@ -200,9 +203,7 @@ class Gemma4Processor(BasicLLMProcessor):
                 inputs["image_position_ids"] = coordinates
                 inputs["visual_token_ranges"] = ranges
                 continue
-            if self.config.audio_config is None or not getattr(
-                self.config, "has_audio", True
-            ):
+            if not self.supports_audio:
                 raise ValueError("Gemma4 checkpoint has no audio encoder")
             audio = []
             batch = request.processed_inputs
