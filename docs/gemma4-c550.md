@@ -23,6 +23,7 @@ The reference methods in the table are from Transformers 5.24.1, `src/transforme
 
 |实现与参考|输入、输出及语义|
 |---|---|
+|Softmax(input, dim, dtype, out)；Gemma4 的 eager_attention_forward|MetaX 的 BF16、FP16 输入按 dim 在 FP32 中完成指数计算、求和和归一化，仅在最终写回时舍入。输出与输入同形状、同 dtype，支持原位调用。掩码在 Softmax 前应用。|
 |Cast(input, out)；Gemma4VisionPooler.forward、Gemma4AudioAttention.forward 的 Tensor.to / float|同形状、同设备的连续张量，支持 FP32、FP16、BF16 之间的转换。原地同视图为恒等操作。布局、类型或重叠存储不受支持时拒绝。|
 |Clamp(input, min, max, out)；Gemma4ClippableLinear.forward 的 torch.clamp|连续 FP32 或 BF16，输出与输入同形状及 dtype。至少指定一个边界，可选标量或同设备同 dtype 的单元素张量。先下界后上界，保留 NaN；不支持广播向量边界。|
 |相对位置 / 查询缩放；Gemma4AudioRelPositionalEncoding.forward、Gemma4AudioAttention.forward|在设备生成倒序相对位置的 sin/cos 表，输出 BF16 [context/2+1,H]。每头共用的学习参数 [head_dim] 在设备做 softplus，按 BF16 舍入后转为 FP32 参与查询缩放。|
