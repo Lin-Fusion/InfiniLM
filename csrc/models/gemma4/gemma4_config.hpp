@@ -25,12 +25,6 @@ class Tensor;
 
 namespace infinilm::models::gemma4 {
 
-enum class Gemma4KvSharingMode {
-    kNone,
-    kStore,
-    kReuse,
-};
-
 struct Gemma4LayerSpec {
     size_t layer_idx{0};
     std::string layer_type{"sliding_attention"};
@@ -39,12 +33,11 @@ struct Gemma4LayerSpec {
     size_t num_kv_heads{1};
     size_t intermediate_size{0};
     int64_t sliding_window{-1};
-    Gemma4KvSharingMode kv_sharing_mode{Gemma4KvSharingMode::kNone};
     size_t kv_source_layer_idx{0};
     bool use_k_eq_v{false};
 
     bool is_kv_shared() const noexcept {
-        return kv_sharing_mode == Gemma4KvSharingMode::kReuse;
+        return kv_source_layer_idx != layer_idx;
     }
 };
 
@@ -92,7 +85,6 @@ struct Gemma4ParsedConfig {
     double sliding_rope_theta{10000.0};
     double full_rope_theta{1000000.0};
     double full_partial_rotary_factor{0.25};
-    std::string full_rope_type{"proportional"};
 
     bool has_sliding_layers{false};
     bool has_full_layers{false};

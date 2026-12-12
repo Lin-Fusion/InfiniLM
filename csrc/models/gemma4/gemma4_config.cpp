@@ -144,7 +144,15 @@ Gemma4ParsedConfig parse_gemma4_config(const infinilm::config::ModelConfig &mode
     }
     cfg.first_kv_shared_layer_idx = cfg.num_hidden_layers - cfg.num_kv_shared_layers;
     cfg.use_double_wide_mlp = get_bool_or(text, "use_double_wide_mlp", false);
-    cfg.vision_bidirectional = text.contains("use_bidirectional_attention") && text.at("use_bidirectional_attention") == "vision";
+    if (text.contains("hidden_activation") && text.at("hidden_activation") != "gelu_pytorch_tanh") {
+        throw std::invalid_argument("Gemma4 FFN and PLE require hidden_activation=gelu_pytorch_tanh");
+    }
+    if (text.contains("use_bidirectional_attention") && !text.at("use_bidirectional_attention").is_null()) {
+        if (text.at("use_bidirectional_attention") != "vision") {
+            throw std::invalid_argument("Gemma4 use_bidirectional_attention must be null or vision");
+        }
+        cfg.vision_bidirectional = true;
+    }
     cfg.attention_k_eq_v = get_bool_or(text, "attention_k_eq_v", false);
     cfg.attention_bias = get_bool_or(text, "attention_bias", false);
     cfg.hidden_size_per_layer_input = get_nonnegative_size_or(text, "hidden_size_per_layer_input", 0);
@@ -175,19 +183,25 @@ Gemma4ParsedConfig parse_gemma4_config(const infinilm::config::ModelConfig &mode
         throw std::invalid_argument("Gemma 4 MoE weights require an expert implementation");
     }
 
-    if (text.contains("rope_parameters") && text.at("rope_parameters").is_object()) {
+    if (text.contains("rope_parameters") && !text.at("rope_parameters").is_null()) {
         const auto &rope = text.at("rope_parameters");
-        if (rope.contains("sliding_attention") && rope.at("sliding_attention").is_object()) {
+        if (!rope.is_object()) {
+            throw std::invalid_argument("Gemma4 rope_parameters must be an object");
+        }
+        if (rope.contains("sliding_attention")) {
             const auto &s = rope.at("sliding_attention");
+            if (!s.is_object() || (s.contains("rope_type") && s.at("rope_type") != "default")) {
+                throw std::invalid_argument("Gemma4 sliding_attention requires rope_type=default");
+            }
             cfg.sliding_rope_theta = get_double_or(s, "rope_theta", cfg.sliding_rope_theta);
         }
-        if (rope.contains("full_attention") && rope.at("full_attention").is_object()) {
+        if (rope.contains("full_attention")) {
             const auto &f = rope.at("full_attention");
+            if (!f.is_object() || (f.contains("rope_type") && f.at("rope_type") != "proportional")) {
+                throw std::invalid_argument("Gemma4 full_attention requires rope_type=proportional");
+            }
             cfg.full_rope_theta = get_double_or(f, "rope_theta", cfg.full_rope_theta);
             cfg.full_partial_rotary_factor = get_double_or(f, "partial_rotary_factor", cfg.full_partial_rotary_factor);
-            if (f.contains("rope_type") && f.at("rope_type").is_string()) {
-                cfg.full_rope_type = f.at("rope_type").get<std::string>();
-            }
         }
     }
     if (!std::isfinite(cfg.sliding_rope_theta) || cfg.sliding_rope_theta <= 0.0
@@ -242,23 +256,15 @@ Gemma4ParsedConfig parse_gemma4_config(const infinilm::config::ModelConfig &mode
             if (it == last_unshared_by_type.end()) {
                 throw std::invalid_argument("Gemma4 KV-shared layer has no preceding unshared producer of type " + lt);
             }
-            spec.kv_sharing_mode = Gemma4KvSharingMode::kReuse;
             spec.kv_source_layer_idx = it->second;
         } else {
             spec.kv_source_layer_idx = i;
-            spec.kv_sharing_mode = Gemma4KvSharingMode::kNone;
         }
 
         spec.intermediate_size = (cfg.use_double_wide_mlp && spec.is_kv_shared())
                                    ? cfg.intermediate_size * 2
                                    : cfg.intermediate_size;
         cfg.layers[i] = std::move(spec);
-    }
-
-    if (cfg.num_kv_shared_layers > 0) {
-        for (const auto &[_, producer_idx] : last_unshared_by_type) {
-            cfg.layers[producer_idx].kv_sharing_mode = Gemma4KvSharingMode::kStore;
-        }
     }
 
     return cfg;
