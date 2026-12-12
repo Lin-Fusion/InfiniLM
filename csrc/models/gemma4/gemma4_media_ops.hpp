@@ -1,9 +1,11 @@
 #pragma once
 #include "../../execution/submit.hpp"
+#include "../../layers/normalization/rmsnorm.hpp"
 #include <base/add.h>
 #include <base/cast.h>
 #include <base/gemm.h>
 #include <base/mul.h>
+#include <base/rms_norm.h>
 namespace infinilm::models::gemma4::media_ops {
 using runtime::DataType;
 using runtime::Runtime;
@@ -11,8 +13,24 @@ using runtime::Tensor;
 template <typename Op, typename... Args>
 void run(Runtime &rt, Args &&...args) {
     auto config = Op::DefaultConfig(rt.device().type());
-    config.set_implementation_index(0);
     execution::submit<Op>(rt, execution::RecordingPolicy::DeviceOnly, config, std::forward<Args>(args)...);
+}
+
+inline infini::ops::EagerConfig eager_config() {
+    infini::ops::EagerConfig config;
+    config.set_implementation_index(infini::ops::Config::kAutomaticImplementation);
+    return config;
+}
+
+template <typename Op, typename... Args>
+void run_eager(Runtime &rt, Args &&...args) {
+    execution::submit<Op>(rt, execution::RecordingPolicy::DeviceOnly, eager_config(), std::forward<Args>(args)...);
+}
+
+inline Tensor rms_norm(Runtime &rt, const layers::RMSNorm &norm, const Tensor &input) {
+    auto out = Tensor::empty(rt, input->shape(), input->dtype());
+    run_eager<infini::ops::RmsNorm>(rt, input, norm.weight(), static_cast<float>(norm.eps()), out);
+    return out;
 }
 
 inline Tensor gemm(Runtime &rt, const Tensor &x, const Tensor &w) {
@@ -22,10 +40,10 @@ inline Tensor gemm(Runtime &rt, const Tensor &x, const Tensor &w) {
     // Request full FP32 for media attention and pooling when supported.
     using Config = infini::ops::GemmConfig;
     Config precise{Config::Fp32Precision::FullFp32};
-    precise.set_implementation_index(0);
+    precise.set_implementation_index(infini::ops::Config::kAutomaticImplementation);
     const bool full = x->dtype() == DataType::kFloat32 && infini::ops::Gemm::CanMake(precise, execution::detail::view(x), execution::detail::view(w), execution::detail::view(out));
     Config config{full ? Config::Fp32Precision::FullFp32 : Config::Fp32Precision::DefaultFast};
-    config.set_implementation_index(0);
+    config.set_implementation_index(infini::ops::Config::kAutomaticImplementation);
     execution::submit<infini::ops::Gemm>(rt, execution::RecordingPolicy::DeviceOnly, config, x, w, std::optional<Tensor>{}, std::optional<float>{1}, std::optional<float>{0}, std::optional<int>{}, std::optional<int>{}, out);
     return out;
 }
