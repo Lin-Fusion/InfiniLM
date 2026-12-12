@@ -163,15 +163,7 @@ infinilm::runtime::Tensor Gemma4ScaleFreeRMSNorm::forward(
     }
     const size_t outer = contiguous_in->numel() / normalized_shape_;
     auto in_2d = contiguous_in->view({outer, normalized_shape_});
-    auto out_2d = infinilm::runtime::Tensor::empty(runtime, {outer, normalized_shape_}, contiguous_in->dtype());
-    infinilm::execution::submit<infini::ops::RmsNorm>(
-        runtime,
-        model_ops::rms_config(in_2d),
-        in_2d,
-        ones_weight_,
-        static_cast<float>(eps_),
-        out_2d);
-    return out_2d->view(shape);
+    return model_ops::rms_norm(runtime, in_2d, ones_weight_, static_cast<float>(eps_))->view(shape);
 }
 
 Gemma4TextAttention::Gemma4TextAttention(infinilm::runtime::Runtime &runtime,
@@ -356,9 +348,7 @@ infinilm::runtime::Tensor Gemma4TextAttention::forward_static_(
             std::optional<float>{1.0f}, std::optional<float>{0.0f},
             std::optional<int>{}, std::optional<int>{}, scores);
 
-        infinilm::execution::submit<infini::ops::Softmax>(
-            runtime, policy, model_ops::softmax_config(scores),
-            scores, int64_t{-1}, std::optional<infini::ops::DataType>{}, scores);
+        model_ops::softmax(runtime, scores);
 
         auto ctx = infinilm::runtime::Tensor::empty(
             runtime, {batch_size * num_kv_heads_, n_rep, head_dim_}, q->dtype());
@@ -388,9 +378,7 @@ infinilm::runtime::Tensor Gemma4TextAttention::forward_static_(
         apply_sliding_causal_mask(
             runtime, scores, seq_len, kv_len, query_start, kv_start, spec_.is_sliding, spec_.sliding_window, spec_.is_sliding ? visual_token_ranges : nullptr);
 
-        infinilm::execution::submit<infini::ops::Softmax>(
-            runtime, policy, model_ops::softmax_config(scores),
-            scores, int64_t{-1}, std::optional<infini::ops::DataType>{}, scores);
+        model_ops::softmax(runtime, scores);
 
         auto ctx = infinilm::runtime::Tensor::empty(
             runtime, {batch_size * num_heads_, seq_len, head_dim_}, q->dtype());

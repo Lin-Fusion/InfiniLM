@@ -26,29 +26,66 @@ Config automatic(Mode mode) {
     return config;
 }
 
-inline auto rms_config(const Tensor &input) {
+inline Tensor rms_norm(Runtime &rt, const Tensor &input, const Tensor &weight, float eps) {
+    using Op = infini::ops::RmsNorm;
     using Config = infini::ops::RmsNormConfig;
-    return automatic<Config>(input->dtype() == DataType::kBFloat16 ? Config::Reduction::StableFp32 : Config::Reduction::Default);
-}
-
-inline auto softmax_config(const Tensor &scores) {
-    using Config = infini::ops::SoftmaxConfig;
-    const auto type = scores->dtype();
-    return automatic<Config>(type == DataType::kBFloat16 || type == DataType::kFloat16 ? Config::Precision::Fp32Recompute : Config::Precision::Default);
-}
-
-inline auto layer_norm_config() {
-    using Config = infini::ops::LayerNormConfig;
-    return automatic<Config>(Config::Reduction::Welford);
-}
-
-inline auto convolution_config() {
-    using Config = infini::ops::ConvolutionConfig;
-    return automatic<Config>(Config::Algorithm::ImplicitPrecompGemm);
+    using execution::detail::view;
+    auto out = Tensor::empty(rt, input->shape(), input->dtype());
+    const auto stable = automatic<Config>(Config::Reduction::StableFp32);
+    if (input->dtype() == DataType::kBFloat16 && Op::CanMake(stable, view(input), view(weight), eps, view(out))) {
+        execution::submit<Op>(rt, execution::RecordingPolicy::DeviceOnly, stable, input, weight, eps, out);
+    } else {
+        run<Op>(rt, input, weight, eps, out);
+    }
+    return out;
 }
 
 inline Tensor rms_norm(Runtime &rt, const layers::RMSNorm &norm, const Tensor &input) {
-    return norm.forward(rt, input, execution::RecordingPolicy::DeviceOnly, rms_config(input));
+    auto out = rms_norm(rt, input, norm.weight(), static_cast<float>(norm.eps()));
+    INFINILM_TRACE_OP(RMSNorm, out);
+    return out;
+}
+
+inline void softmax(Runtime &rt, const Tensor &scores) {
+    using Op = infini::ops::Softmax;
+    using Config = infini::ops::SoftmaxConfig;
+    using execution::detail::view;
+    const auto type = scores->dtype();
+    const std::optional<infini::ops::DataType> dtype;
+    const auto recompute = automatic<Config>(Config::Precision::Fp32Recompute);
+    if ((type == DataType::kBFloat16 || type == DataType::kFloat16)
+        && Op::CanMake(recompute, view(scores), int64_t{-1}, dtype, view(scores))) {
+        execution::submit<Op>(rt, execution::RecordingPolicy::DeviceOnly, recompute, scores, int64_t{-1}, dtype, scores);
+    } else {
+        run<Op>(rt, scores, int64_t{-1}, dtype, scores);
+    }
+}
+
+inline void layer_norm(Runtime &rt, const Tensor &input, const Tensor &weight, float eps, const Tensor &out) {
+    using Op = infini::ops::LayerNorm;
+    using Config = infini::ops::LayerNormConfig;
+    using execution::detail::view;
+    const std::optional<Tensor> bias;
+    const auto welford = automatic<Config>(Config::Reduction::Welford);
+    if (Op::CanMake(welford, view(input), view(weight), view(bias), eps, view(out))) {
+        execution::submit<Op>(rt, execution::RecordingPolicy::DeviceOnly, welford, input, weight, bias, eps, out);
+    } else {
+        run<Op>(rt, input, weight, bias, eps, out);
+    }
+}
+
+inline void convolution_2d(Runtime &rt, const Tensor &input, const Tensor &weight, int64_t step, int64_t pad, const Tensor &out) {
+    using Op = infini::ops::Convolution;
+    using Config = infini::ops::ConvolutionConfig;
+    using execution::detail::view;
+    const std::optional<Tensor> bias;
+    const std::vector<int64_t> stride(2, step), padding(2, pad), dilation{1, 1}, output_padding{0, 0};
+    const auto precomp = automatic<Config>(Config::Algorithm::ImplicitPrecompGemm);
+    if (Op::CanMake(precomp, view(input), view(weight), view(bias), stride, padding, dilation, false, output_padding, int64_t{1}, view(out))) {
+        execution::submit<Op>(rt, execution::RecordingPolicy::DeviceOnly, precomp, input, weight, bias, stride, padding, dilation, false, output_padding, int64_t{1}, out);
+    } else {
+        run<Op>(rt, input, weight, bias, stride, padding, dilation, false, output_padding, int64_t{1}, out);
+    }
 }
 
 inline Tensor gemm(Runtime &rt, const Tensor &x, const Tensor &w) {

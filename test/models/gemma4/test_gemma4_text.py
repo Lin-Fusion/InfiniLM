@@ -194,6 +194,12 @@ def verify_e2b(
 def verify_zero_cpu_fallback(model_dir: str, device_name: str = "metax") -> None:
     env = os.environ.copy()
     env["INFINI_OPS_TRACE_CALLS"] = "1"
+    with open(os.path.join(model_dir, "config.json"), encoding="utf-8") as f:
+        config = json.load(f)
+    text = config.get("text_config", config)
+    shared = text.get("num_kv_shared_layers", 0)
+    if shared:
+        env["INFINI_OPS_TRACE_CALLS_DETAILED"] = "1"
     snippet = f"""
 import torch
 from infinilm import _core as infinicore
@@ -233,6 +239,25 @@ print("TRACE_FORWARD_END", flush=True)
     end = output.find("TRACE_FORWARD_END")
     assert begin != -1 and end != -1 and end > begin, "Trace markers missing"
     forward_trace = output[begin:end]
+    if shared:
+        # Inspect prefill only. Decode also has one row but never narrows a
+        # multi-token residual, so it cannot exercise this stride regression.
+        width = text["hidden_size"]
+        cropped = []
+        marker = "[INFINI_OPS_TRACE_CALLS_DETAILED]"
+        for line in forward_trace.splitlines():
+            if marker not in line:
+                continue
+            event = json.loads(line.split(marker, 1)[1])
+            if event["operator_name"] == "Argmax":
+                break
+            if event["operator_name"] == "RmsNorm":
+                x = event["tensors"][0]
+                if x["shape"] == [1, 1, width]:
+                    cropped.append(x["strides"])
+        assert len(cropped) >= shared, "missing shared-layer prefill queries"
+        assert all(s == [width, width, 1] for s in cropped), cropped
+
     events = []
     cpu_events = []
     for line in forward_trace.splitlines():

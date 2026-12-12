@@ -341,7 +341,7 @@ infinilm::runtime::Tensor Gemma4TextModel::forward(
             // All source layers have written their full K/V. Only the last query
             // and its residual stream contribute to the requested logits.
             const auto last = hidden_states->size(1) - 1;
-            hidden_states = hidden_states->narrow({{1, last, 1}});
+            hidden_states = hidden_states->narrow({{1, last, 1}})->contiguous(runtime);
             positions = positions->narrow({{positions->ndim() - 1, last, 1}});
             if (per_layer_inputs) {
                 per_layer_inputs = (*per_layer_inputs)->narrow({{1, last, 1}});

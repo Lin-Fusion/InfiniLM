@@ -81,7 +81,6 @@ struct Gemma4ParsedConfig {
     size_t vocab_size_per_layer_input{262144};
     std::optional<double> final_logit_softcapping;
     bool tie_word_embeddings{true};
-    int64_t pad_token_id{0};
     bool enable_moe_block{false};
 
     double sliding_rope_theta{10000.0};

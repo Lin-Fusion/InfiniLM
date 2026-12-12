@@ -175,9 +175,6 @@ Gemma4ParsedConfig parse_gemma4_config(const infinilm::config::ModelConfig &mode
     } else if (root.contains("tie_word_embeddings") && !root.at("tie_word_embeddings").is_null()) {
         cfg.tie_word_embeddings = root.at("tie_word_embeddings").get<bool>();
     }
-    cfg.pad_token_id = text.contains("pad_token_id") && !text.at("pad_token_id").is_null()
-                         ? text.at("pad_token_id").get<int64_t>()
-                         : 0;
     cfg.enable_moe_block = get_bool_or(text, "enable_moe_block", false);
 
     if (cfg.enable_moe_block) {

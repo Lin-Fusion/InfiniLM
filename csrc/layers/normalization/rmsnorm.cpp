@@ -38,16 +38,11 @@ RMSNorm::RMSNorm(Runtime &runtime, size_t normalized_shape, double eps, const Da
 }
 
 Tensor RMSNorm::forward(Runtime &runtime, const Tensor &x) const {
-    return forward(runtime, x, execution::RecordingPolicy::AllowHostReplay,
-                   infini::ops::RmsNorm::DefaultConfig(runtime.device().type()));
-}
-
-Tensor RMSNorm::forward(Runtime &runtime, const Tensor &x, execution::RecordingPolicy policy,
-                        const infini::ops::Config &config) const {
     const Tensor weight = weight_.tensor();
     const float epsilon = static_cast<float>(eps_);
     auto y = Tensor::empty(runtime, x->shape(), x->dtype());
-    infinilm::execution::submit<infini::ops::RmsNorm>(runtime, policy, config, x, weight, epsilon, y);
+    infinilm::execution::submit<infini::ops::RmsNorm>(runtime,
+                                                      infini::ops::RmsNorm::DefaultConfig(runtime.device().type()), x, weight, epsilon, y);
     INFINILM_TRACE_OP(RMSNorm, y);
     return y;
 }

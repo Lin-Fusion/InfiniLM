@@ -2,13 +2,6 @@
 
 #include "../../weights/weights.hpp"
 
-namespace infini::ops {
-class Config;
-}
-namespace infinilm::execution {
-enum class RecordingPolicy;
-}
-
 namespace infinilm::layers {
 using infinilm::runtime::DataType;
 using infinilm::runtime::Device;
@@ -60,8 +53,6 @@ public:
      *   Input: [batch, hidden_size] -> normalize over hidden_size
      */
     Tensor forward(Runtime &runtime, const Tensor &x) const;
-    Tensor forward(Runtime &runtime, const Tensor &x, execution::RecordingPolicy policy,
-                   const infini::ops::Config &config) const;
 
     /**
      * @brief Forward pass: apply RMSNorm in-place with residual
