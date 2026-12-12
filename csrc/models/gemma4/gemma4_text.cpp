@@ -1,5 +1,5 @@
 #include "gemma4_text.hpp"
-#include "gemma4_media_ops.hpp"
+#include "gemma4_ops.hpp"
 
 #include "../../engine/distributed/communication_group.hpp"
 #include "../../execution/submit.hpp"
@@ -46,8 +46,8 @@ infinilm::runtime::Tensor scale_tensor(infinilm::runtime::Runtime &runtime,
 // HF rounds the embedding scale buffer to the model dtype, but the two
 // per-layer projection scales are Python scalars applied in opmath precision.
 runtime::Tensor scale_per_layer_input(runtime::Runtime &rt, const runtime::Tensor &x, double scalar) {
-    auto fp32 = media_ops::cast(rt, x, runtime::DataType::kFloat32);
-    return media_ops::cast(rt, media_ops::multiply(rt, fp32, scalar), x->dtype());
+    auto fp32 = model_ops::cast(rt, x, runtime::DataType::kFloat32);
+    return model_ops::cast(rt, model_ops::multiply(rt, fp32, scalar), x->dtype());
 }
 
 infinilm::runtime::Tensor add_tensors(infinilm::runtime::Runtime &runtime,
@@ -186,15 +186,15 @@ infinilm::runtime::Tensor Gemma4TextDecoderLayer::forward(
     auto &runtime = forward_context.require_runtime();
 
     auto residual = hidden_states;
-    auto h = media_ops::rms_norm(runtime, *input_layernorm_, hidden_states);
+    auto h = model_ops::rms_norm(runtime, *input_layernorm_, hidden_states);
     h = self_attn_->forward(positions, h, forward_context, visual_token_ranges);
-    h = media_ops::rms_norm(runtime, *post_attention_layernorm_, h);
+    h = model_ops::rms_norm(runtime, *post_attention_layernorm_, h);
     h = add_tensors(runtime, residual, h);
 
     residual = h;
-    auto mlp_in = media_ops::rms_norm(runtime, *pre_feedforward_layernorm_, h);
+    auto mlp_in = model_ops::rms_norm(runtime, *pre_feedforward_layernorm_, h);
     auto mlp_out = mlp_->forward(runtime, mlp_in);
-    mlp_out = media_ops::rms_norm(runtime, *post_feedforward_layernorm_, mlp_out);
+    mlp_out = model_ops::rms_norm(runtime, *post_feedforward_layernorm_, mlp_out);
     h = add_tensors(runtime, residual, mlp_out);
 
     if (has_ple_) {
@@ -206,7 +206,7 @@ infinilm::runtime::Tensor Gemma4TextDecoderLayer::forward(
         auto gate = per_layer_input_gate_->forward(runtime, residual_mut);
         gate = mul_tensors(runtime, gelu_tanh(runtime, gate), *per_layer_input);
         auto ple_proj = per_layer_projection_->forward(runtime, gate);
-        ple_proj = media_ops::rms_norm(runtime, *post_per_layer_input_norm_, ple_proj);
+        ple_proj = model_ops::rms_norm(runtime, *post_per_layer_input_norm_, ple_proj);
         h = add_tensors(runtime, residual, ple_proj);
     }
 
@@ -285,7 +285,7 @@ infinilm::runtime::Tensor Gemma4TextModel::compute_per_layer_inputs_(
     auto proj = per_layer_model_projection_->forward(runtime, embeds_mut);
     proj = scale_per_layer_input(runtime, proj, 1.0 / std::sqrt(static_cast<double>(parsed_config_.hidden_size)));
     auto proj_3d = proj->view({batch_size * seq_len, num_layers, ple_dim});
-    proj_3d = media_ops::rms_norm(runtime, *per_layer_projection_norm_, proj_3d);
+    proj_3d = model_ops::rms_norm(runtime, *per_layer_projection_norm_, proj_3d);
     auto proj_4d = proj_3d->view({batch_size, seq_len, num_layers, ple_dim});
 
     auto combined = add_tensors(runtime, proj_4d, tok_ple);
@@ -357,7 +357,7 @@ infinilm::runtime::Tensor Gemma4TextModel::forward(
         hidden_states = layer->forward(positions, hidden_states, layer_ple, forward_context, ranges);
     }
 
-    return media_ops::rms_norm(runtime, *norm_, hidden_states);
+    return model_ops::rms_norm(runtime, *norm_, hidden_states);
 }
 
 } // namespace infinilm::models::gemma4

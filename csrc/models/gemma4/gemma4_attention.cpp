@@ -1,5 +1,5 @@
 #include "gemma4_attention.hpp"
-#include "gemma4_media_ops.hpp"
+#include "gemma4_ops.hpp"
 
 #include "../../engine/distributed/communication_group.hpp"
 #include "../../execution/submit.hpp"
@@ -166,7 +166,7 @@ infinilm::runtime::Tensor Gemma4ScaleFreeRMSNorm::forward(
     auto out_2d = infinilm::runtime::Tensor::empty(runtime, {outer, normalized_shape_}, contiguous_in->dtype());
     infinilm::execution::submit<infini::ops::RmsNorm>(
         runtime,
-        media_ops::eager_config(),
+        model_ops::eager_config(),
         in_2d,
         ones_weight_,
         static_cast<float>(eps_),
@@ -245,7 +245,7 @@ infinilm::runtime::Tensor Gemma4TextAttention::reshape_and_norm_heads_(
     size_t num_heads,
     const infinilm::layers::RMSNorm &norm) const {
     auto in_3d = proj_out->view({batch_size * seq_len, num_heads, head_dim_});
-    auto normed = media_ops::rms_norm(runtime, norm, in_3d);
+    auto normed = model_ops::rms_norm(runtime, norm, in_3d);
     return normed->view({batch_size, seq_len, num_heads, head_dim_});
 }
 
@@ -357,7 +357,7 @@ infinilm::runtime::Tensor Gemma4TextAttention::forward_static_(
             std::optional<int>{}, std::optional<int>{}, scores);
 
         infinilm::execution::submit<infini::ops::Softmax>(
-            runtime, policy, media_ops::eager_config(),
+            runtime, policy, model_ops::eager_config(),
             scores, int64_t{-1}, std::optional<infini::ops::DataType>{}, scores);
 
         auto ctx = infinilm::runtime::Tensor::empty(
@@ -389,7 +389,7 @@ infinilm::runtime::Tensor Gemma4TextAttention::forward_static_(
             runtime, scores, seq_len, kv_len, query_start, kv_start, spec_.is_sliding, spec_.sliding_window, spec_.is_sliding ? visual_token_ranges : nullptr);
 
         infinilm::execution::submit<infini::ops::Softmax>(
-            runtime, policy, media_ops::eager_config(),
+            runtime, policy, model_ops::eager_config(),
             scores, int64_t{-1}, std::optional<infini::ops::DataType>{}, scores);
 
         auto ctx = infinilm::runtime::Tensor::empty(

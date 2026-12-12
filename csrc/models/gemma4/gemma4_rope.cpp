@@ -1,5 +1,5 @@
 #include "gemma4_attention.hpp"
-#include "gemma4_media_ops.hpp"
+#include "gemma4_ops.hpp"
 #include <base/cos.h>
 #include <base/embedding.h>
 #include <base/exp.h>
@@ -12,7 +12,7 @@
 
 namespace infinilm::models::gemma4 {
 namespace {
-using namespace media_ops;
+using namespace model_ops;
 
 // Only the integer-valued position indices originate on the host.
 Tensor indices(Runtime &rt, size_t count, bool descending = false) {

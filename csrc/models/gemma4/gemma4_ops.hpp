@@ -5,8 +5,8 @@
 #include <base/cast.h>
 #include <base/gemm.h>
 #include <base/mul.h>
-#include <base/rms_norm.h>
-namespace infinilm::models::gemma4::media_ops {
+#include <eager_config.h>
+namespace infinilm::models::gemma4::model_ops {
 using runtime::DataType;
 using runtime::Runtime;
 using runtime::Tensor;
@@ -28,9 +28,7 @@ void run_eager(Runtime &rt, Args &&...args) {
 }
 
 inline Tensor rms_norm(Runtime &rt, const layers::RMSNorm &norm, const Tensor &input) {
-    auto out = Tensor::empty(rt, input->shape(), input->dtype());
-    run_eager<infini::ops::RmsNorm>(rt, input, norm.weight(), static_cast<float>(norm.eps()), out);
-    return out;
+    return norm.forward(rt, input, execution::RecordingPolicy::DeviceOnly, eager_config());
 }
 
 inline Tensor gemm(Runtime &rt, const Tensor &x, const Tensor &w) {
@@ -66,4 +64,4 @@ Tensor multiply(Runtime &rt, const Tensor &x, T other) {
     run<infini::ops::Mul>(rt, x, other, out);
     return out;
 }
-} // namespace infinilm::models::gemma4::media_ops
+} // namespace infinilm::models::gemma4::model_ops

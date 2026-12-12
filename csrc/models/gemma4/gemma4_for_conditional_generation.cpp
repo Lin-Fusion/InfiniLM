@@ -1,5 +1,5 @@
 #include "gemma4_for_conditional_generation.hpp"
-#include "gemma4_media_ops.hpp"
+#include "gemma4_ops.hpp"
 
 #include "../../cache/kv_cache.hpp"
 #include "../../engine/distributed/communication_group.hpp"
@@ -244,7 +244,7 @@ infinilm::runtime::Tensor Gemma4ForConditionalGeneration::apply_final_logit_soft
     const double cap = *final_logit_softcapping_;
     // Transformers rounds logits / cap and tanh to the logit dtype separately.
     // Keep the sigmoid-based tanh calculation in FP32 between those boundaries.
-    using namespace media_ops;
+    using namespace model_ops;
     const auto dtype = logits->dtype();
     const auto fp32 = infinilm::runtime::DataType::kFloat32;
     auto divided = cast(runtime, multiply(runtime, cast(runtime, logits, fp32), 1.0 / cap), dtype);

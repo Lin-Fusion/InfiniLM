@@ -1,5 +1,5 @@
 #include "gemma4_audio.hpp"
-#include "gemma4_media_ops.hpp"
+#include "gemma4_ops.hpp"
 #include <base/clamp.h>
 #include <base/convolution.h>
 #include <base/fill.h>
@@ -13,7 +13,7 @@
 #include <cmath>
 
 namespace infinilm::models::gemma4 {
-using namespace media_ops;
+using namespace model_ops;
 namespace {
 Tensor filled(Runtime &rt, const runtime::Shape &shape, DataType dtype, double value) {
     auto out = Tensor::empty(rt, shape, dtype);

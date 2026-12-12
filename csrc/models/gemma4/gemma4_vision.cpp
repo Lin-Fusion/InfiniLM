@@ -1,6 +1,6 @@
 #include "gemma4_vision.hpp"
 #include "../../execution/submit.hpp"
-#include "gemma4_media_ops.hpp"
+#include "gemma4_ops.hpp"
 #include <algorithm>
 #include <base/add.h>
 #include <base/cast.h>
@@ -19,7 +19,7 @@ using runtime::DataType;
 using runtime::Runtime;
 using runtime::Tensor;
 
-using namespace media_ops;
+using namespace model_ops;
 namespace {
 // Keep images in separate GEMM batches even when the KV heads are repeated.
 Tensor attention_heads(Runtime &rt, const Tensor &values, size_t batch, size_t width, size_t heads) {
