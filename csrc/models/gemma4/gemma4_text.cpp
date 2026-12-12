@@ -1,4 +1,5 @@
 #include "gemma4_text.hpp"
+#include "gemma4_media_ops.hpp"
 
 #include "../../engine/distributed/communication_group.hpp"
 #include "../../execution/submit.hpp"
@@ -39,6 +40,13 @@ infinilm::runtime::Tensor scale_tensor(infinilm::runtime::Runtime &runtime,
         round_scale_to_dtype(scalar, input->dtype()),
         out);
     return out;
+}
+
+// HF rounds the embedding scale buffer to the model dtype, but the two
+// per-layer projection scales are Python scalars applied in opmath precision.
+runtime::Tensor scale_per_layer_input(runtime::Runtime &rt, const runtime::Tensor &x, double scalar) {
+    auto fp32 = media_ops::cast(rt, x, runtime::DataType::kFloat32);
+    return media_ops::cast(rt, media_ops::multiply(rt, fp32, scalar), x->dtype());
 }
 
 infinilm::runtime::Tensor add_tensors(infinilm::runtime::Runtime &runtime,
@@ -277,13 +285,13 @@ infinilm::runtime::Tensor Gemma4TextModel::compute_per_layer_inputs_(
 
     auto embeds_mut = inputs_embeds;
     auto proj = per_layer_model_projection_->forward(runtime, embeds_mut);
-    proj = scale_tensor(runtime, proj, 1.0 / std::sqrt(static_cast<double>(parsed_config_.hidden_size)));
+    proj = scale_per_layer_input(runtime, proj, 1.0 / std::sqrt(static_cast<double>(parsed_config_.hidden_size)));
     auto proj_3d = proj->view({batch_size * seq_len, num_layers, ple_dim});
     proj_3d = per_layer_projection_norm_->forward(runtime, proj_3d);
     auto proj_4d = proj_3d->view({batch_size, seq_len, num_layers, ple_dim});
 
     auto combined = add_tensors(runtime, proj_4d, tok_ple);
-    return scale_tensor(runtime, combined, 1.0 / std::sqrt(2.0));
+    return scale_per_layer_input(runtime, combined, 1.0 / std::sqrt(2.0));
 }
 
 infinilm::runtime::Tensor Gemma4TextModel::forward(

@@ -4,14 +4,12 @@ import json
 import tempfile
 from pathlib import Path
 
-import numpy as np
 import torch
 from safetensors.torch import save_file
 from test_gemma4_text import (
     DistConfig,
     InferEngine,
     StaticKVCacheConfig,
-    _tensor_to_numpy_f32,
     load_model_state_dict_by_file,
 )
 from test_gemma4_text import infinicore as core
@@ -105,15 +103,48 @@ def inputs(count, pixels):
     return hf, native
 
 
+def device_logits(tensor):
+    # Borrow a Torch allocation so the comparison stays on the accelerator.
+    assert tensor.device.type == "metax"
+    out = torch.empty(
+        tuple(tensor.shape),
+        device="cuda:0",
+        dtype=core.utils.to_torch_dtype(tensor.dtype),
+    )
+    view = core.lib._infinicore.from_blob(
+        out.data_ptr(),
+        list(out.shape),
+        tensor.dtype._underlying,
+        tensor.device._underlying,
+        out,
+    )
+    view.copy_(tensor._underlying)
+    torch.cuda.synchronize(out.device)
+    return out.float()
+
+
 @torch.inference_mode()
 def main():
     torch.manual_seed(42)
     model = make_model()
     pixels = torch.rand(2, 16, 48)
     samples = [inputs(n, pixels) for n in range(3)]
+    weights = {k: v for k, v in model.state_dict().items() if k != "lm_head.weight"}
+    # Match the real BF16 checkpoint loader. Module.bfloat16() alone also
+    # rounds non-persistent RoPE frequencies that HF initializes in FP32.
+    with tempfile.TemporaryDirectory() as path:
+        model.save_pretrained(path)
+        model = (
+            Gemma4ForConditionalGeneration.from_pretrained(
+                path, dtype=torch.bfloat16, attn_implementation="eager"
+            )
+            .eval()
+            .to("cuda:0")
+        )
     expected = []
     generated = []
     for hf, _ in samples:
+        hf = {k: v.to("cuda:0") for k, v in hf.items()}
         out = model(**hf, use_cache=False, output_hidden_states=True)
         hidden = out.hidden_states
         logits = []
@@ -122,8 +153,8 @@ def main():
             cap = model.config.text_config.final_logit_softcapping
             if cap:
                 y = (y / cap).tanh() * cap
-            logits.append(y.float().numpy())
-        expected.append(logits + [out.logits.float().numpy()])
+            logits.append(y.float())
+        expected.append(logits + [out.logits.float()])
         tokens = model.generate(**hf, do_sample=False, max_new_tokens=8, use_cache=True)
         generated.append(tokens[0, hf["input_ids"].shape[1] :].tolist())
     config = model.config.to_dict()
@@ -134,7 +165,6 @@ def main():
     config["text_config"]["global_head_dim"] = full.head_dim
     config["text_config"]["num_global_key_value_heads"] = full.num_key_value_heads
     config["text_config"].pop("per_layer_config", None)
-    weights = {k: v for k, v in model.state_dict().items() if k != "lm_head.weight"}
     for depth in range(1, 7):
         with tempfile.TemporaryDirectory() as path:
             text = config["text_config"]
@@ -159,10 +189,10 @@ def main():
             )
             load_model_state_dict_by_file(engine, path, dtype=engine.dtype)
             for count, (_, native) in enumerate(samples):
-                actual = _tensor_to_numpy_f32(engine.forward_raw(**native)["logits"])
+                actual = device_logits(engine.forward_raw(**native)["logits"])
                 ref = expected[count][depth - 1]
-                print(depth, count, np.abs(actual - ref).max(), flush=True)
-                np.testing.assert_allclose(actual, ref, atol=0.15, rtol=0.05)
+                print(depth, count, (actual - ref).abs().max().item(), flush=True)
+                torch.testing.assert_close(actual, ref, atol=0.15, rtol=0.05)
                 if depth == 6:
                     tokens = [int(actual[0, -1].argmax())]
                     for step in range(len(generated[count]) - 1):
@@ -180,19 +210,17 @@ def main():
                             top_k=1,
                             top_p=1.0,
                         )
-                        tokens.append(
-                            int(_tensor_to_numpy_f32(result["logits"]).argmax())
-                        )
+                        tokens.append(int(device_logits(result["logits"]).argmax()))
                     print("greedy", count, tokens, generated[count], flush=True)
                     assert tokens == generated[count]
                 if count == 2:
                     changed = pixels.clone()
                     changed[1] = 1 - changed[1]
-                    other = _tensor_to_numpy_f32(
+                    other = device_logits(
                         engine.forward_raw(**inputs(2, changed)[1])["logits"]
                     )
-                    np.testing.assert_array_equal(actual[:, :7], other[:, :7])
-                    assert not np.array_equal(actual[:, 7:], other[:, 7:])
+                    assert torch.equal(actual[:, :7], other[:, :7])
+                    assert not torch.equal(actual[:, 7:], other[:, 7:])
             del engine
 
 
