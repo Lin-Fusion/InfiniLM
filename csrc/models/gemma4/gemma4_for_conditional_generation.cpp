@@ -1,4 +1,5 @@
 #include "gemma4_for_conditional_generation.hpp"
+#include "gemma4_media_ops.hpp"
 
 #include "../../cache/kv_cache.hpp"
 #include "../../engine/distributed/communication_group.hpp"
@@ -137,8 +138,7 @@ Gemma4ForConditionalGeneration::Gemma4ForConditionalGeneration(
 
         final_logit_softcapping_ = parsed_config_.final_logit_softcapping;
         if (final_logit_softcapping_.has_value()) {
-            const auto logits_dtype = head_output_dtype.value_or(dtype);
-            neg_one_ = infinilm::runtime::Tensor::empty(runtime, {1}, logits_dtype);
+            neg_one_ = infinilm::runtime::Tensor::empty(runtime, {1}, infinilm::runtime::DataType::kFloat32);
             infinilm::execution::submit<infini::ops::Fill>(
                 runtime,
                 infini::ops::Fill::DefaultConfig(runtime.device().type()),
@@ -169,30 +169,16 @@ infinilm::runtime::Tensor Gemma4ForConditionalGeneration::apply_final_logit_soft
         return logits;
     }
     const double cap = *final_logit_softcapping_;
-    constexpr auto policy = infinilm::execution::RecordingPolicy::DeviceOnly;
-    const auto device_type = runtime.device().type();
-
-    // tanh(x / cap) = 2 * sigmoid(2 * x / cap) - 1; multiply by cap last to keep full BF16 precision.
-    auto scaled = infinilm::runtime::Tensor::empty(runtime, logits->shape(), logits->dtype());
-    infinilm::execution::submit<infini::ops::Mul>(
-        runtime, policy, infini::ops::Mul::DefaultConfig(device_type), logits, 2.0 / cap, scaled);
-
-    auto sig = infinilm::runtime::Tensor::empty(runtime, logits->shape(), logits->dtype());
-    infinilm::execution::submit<infini::ops::Sigmoid>(
-        runtime, policy, infini::ops::Sigmoid::DefaultConfig(device_type), scaled, sig);
-
-    auto two_sig = infinilm::runtime::Tensor::empty(runtime, logits->shape(), logits->dtype());
-    infinilm::execution::submit<infini::ops::Mul>(
-        runtime, policy, infini::ops::Mul::DefaultConfig(device_type), sig, 2.0, two_sig);
-
-    auto tanh_val = infinilm::runtime::Tensor::empty(runtime, logits->shape(), logits->dtype());
-    infinilm::execution::submit<infini::ops::Add>(
-        runtime, policy, infini::ops::Add::DefaultConfig(device_type), two_sig, neg_one_, tanh_val);
-
-    auto capped = infinilm::runtime::Tensor::empty(runtime, logits->shape(), logits->dtype());
-    infinilm::execution::submit<infini::ops::Mul>(
-        runtime, policy, infini::ops::Mul::DefaultConfig(device_type), tanh_val, cap, capped);
-    return capped;
+    // Transformers rounds logits / cap and tanh to the logit dtype separately.
+    // Keep the sigmoid-based tanh calculation in FP32 between those boundaries.
+    using namespace media_ops;
+    const auto dtype = logits->dtype();
+    const auto fp32 = infinilm::runtime::DataType::kFloat32;
+    auto divided = cast(runtime, multiply(runtime, cast(runtime, logits, fp32), 1.0 / cap), dtype);
+    auto twice = multiply(runtime, cast(runtime, divided, fp32), 2.0);
+    run<infini::ops::Sigmoid>(runtime, twice, twice);
+    auto tanh = add(runtime, multiply(runtime, twice, 2.0), neg_one_);
+    return multiply(runtime, cast(runtime, tanh, dtype), cap);
 }
 
 Gemma4ForConditionalGeneration::Output Gemma4ForConditionalGeneration::forward(

@@ -75,6 +75,13 @@ Gemma4ParsedConfig parse_gemma4_config(const infinilm::config::ModelConfig &mode
             require_positive_size(v, "position_embedding_size"), v.at("rms_norm_eps").get<double>(),
             rope.at("rope_theta").get<double>(), v.at("use_clipped_linears").get<bool>(),
             v.value("standardize", false)};
+        if (v.contains("default_output_length")) {
+            auto length = require_positive_size(v, "default_output_length");
+            if (length > UINT32_MAX) {
+                throw std::invalid_argument("Invalid Gemma4 default vision length");
+            }
+            cfg.vision->default_output_length = static_cast<uint32_t>(length);
+        }
         if (cfg.vision->head_dim % 4 || cfg.vision->heads % cfg.vision->kv_heads || cfg.vision->eps <= 0 || cfg.vision->theta <= 0) {
             throw std::invalid_argument("Invalid Gemma4 vision attention dimensions or normalization parameters");
         }

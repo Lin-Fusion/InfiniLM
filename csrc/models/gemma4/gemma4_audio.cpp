@@ -83,19 +83,22 @@ Tensor Gemma4AudioEncoder::forward(Runtime &rt, const Tensor &mel) const {
     auto hidden = cast(rt, mel, dtype)->view({1, 1, mel->size(0), mel->size(1)});
     for (size_t i = 0; i < 2; ++i) {
         const auto prefix = "subsample_conv_projection.layer" + std::to_string(i) + ".";
-        const auto weight = w(prefix + "conv.weight");
+        // Keep the two spatial convolutions channels-last through LayerNorm.
+        // The logical axes passed to Convolution remain NCHW and OIHW.
+        const auto weight = w(prefix + "conv.weight")->permute({0, 2, 3, 1})->contiguous(rt)->permute({0, 3, 1, 2});
         const auto frames = (hidden->size(2) + a.stride - 1) / a.stride;
         const auto bins = (hidden->size(3) + a.stride - 1) / a.stride;
         const auto channels = weight->size(0);
-        auto conv = Tensor::empty(rt, {1, channels, frames, bins}, dtype);
+        auto output = Tensor::empty(rt, {1, frames, bins, channels}, dtype);
+        auto conv = output->permute({0, 3, 1, 2});
         run<infini::ops::Convolution>(rt, hidden, weight, none, std::vector<int64_t>(2, a.stride), std::vector<int64_t>(2, a.subsample_kernel / 2), std::vector<int64_t>{1, 1}, false, std::vector<int64_t>{0, 0}, int64_t{1}, conv);
-        auto last = conv->permute({0, 2, 3, 1})->contiguous(rt)->view({frames * bins, channels});
+        auto last = output->view({frames * bins, channels});
         auto norm = Tensor::empty(rt, last->shape(), dtype);
         run<infini::ops::LayerNorm>(rt, last, w(prefix + "norm.weight"), none, static_cast<float>(a.eps), norm);
         run<infini::ops::Relu>(rt, norm, norm);
         hidden = norm->view({1, frames, bins, channels});
         if (i == 0) {
-            hidden = hidden->permute({0, 3, 1, 2})->contiguous(rt);
+            hidden = hidden->permute({0, 3, 1, 2});
         }
     }
     auto proj = w("subsample_conv_projection.input_proj_linear.weight");

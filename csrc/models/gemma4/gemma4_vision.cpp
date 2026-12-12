@@ -1,6 +1,7 @@
 #include "gemma4_vision.hpp"
 #include "../../execution/submit.hpp"
 #include "gemma4_media_ops.hpp"
+#include <algorithm>
 #include <base/add.h>
 #include <base/cast.h>
 #include <base/clamp.h>
@@ -11,7 +12,6 @@
 #include <base/mul.h>
 #include <base/rms_norm.h>
 #include <base/softmax.h>
-#include <base/sum.h>
 #include <cmath>
 
 namespace infinilm::models::gemma4 {
@@ -43,20 +43,44 @@ Tensor Gemma4VisionEncoder::forward(Runtime &rt, const Tensor &grid, const Tenso
     if (grid->device() != rt.device() || grid->ndim() != 3 || grid->size(2) != 3 * v.patch * v.patch || !grid->size(0) || !grid->size(1) || grid->size(0) % v.pool || grid->size(1) % v.pool || grid->size(0) > v.positions || grid->size(1) > v.positions) {
         throw std::invalid_argument("Invalid Gemma4 vision patch grid or device");
     }
-    const auto rows = grid->size(0), cols = grid->size(1), count = rows * cols;
+    const auto rows = grid->size(0), cols = grid->size(1), valid = rows * cols;
+    // Preserve the processor's padded GEMM shapes. Changing the matrix
+    // dimensions can change BF16 accumulation order on the device.
+    const auto count = std::max(valid, size_t(v.default_output_length) * v.pool * v.pool);
+    auto pad = [&](Tensor input) {
+        if (count == valid) {
+            return input;
+        }
+        auto shape = input->shape();
+        shape[0] = count;
+        auto padded = Tensor::empty(rt, shape, input->dtype());
+        run<infini::ops::Fill>(rt, padded, 0., padded);
+        padded->narrow({{0, 0, valid}})->copy_from(rt, input);
+        return padded;
+    };
     auto weight = [&](const std::string &name) { return local_weights_.at(name).tensor(); };
     const auto patch_weight = weight("patch_embedder.input_proj.weight");
     const auto dtype = patch_weight->dtype();
-    // Match Gemma4VisionPatchEmbedder: center the original pixels before rounding.
-    auto pixels = grid->view({count, grid->size(2)});
-    auto half = Tensor::empty(rt, {1}, pixels->dtype());
+    // The processor supplies FP32 pixels. Center them before narrowing to the weight dtype.
+    auto pixels = cast(rt, grid->view({valid, grid->size(2)}), DataType::kFloat32);
+    auto half = Tensor::empty(rt, {1}, DataType::kFloat32);
     run<infini::ops::Fill>(rt, half, -0.5, half);
-    auto hidden = gemm(rt, cast(rt, multiply(rt, add(rt, pixels, half), 2.0), dtype), patch_weight->permute({1, 0}));
-    if (!positions || positions->device() != rt.device() || positions->dtype() != DataType::kInt64 || positions->shape() != runtime::Shape{2, count} || !positions->is_contiguous()) {
+    auto centered = cast(rt, multiply(rt, add(rt, pixels, half), 2.0), dtype);
+    auto hidden = gemm(rt, pad(centered), patch_weight->permute({1, 0}));
+    if (!positions || positions->device() != rt.device() || positions->dtype() != DataType::kInt64 || positions->shape() != runtime::Shape{2, valid} || !positions->is_contiguous()) {
         throw std::invalid_argument("Invalid Gemma4 patch coordinates");
     }
     auto x = positions->narrow({{0, 0, 1}})->squeeze(0);
     auto y = positions->narrow({{0, 1, 1}})->squeeze(0);
+    x = pad(x);
+    y = pad(y);
+    Tensor mask;
+    if (count > valid) {
+        mask = Tensor::empty(rt, {count}, dtype);
+        run<infini::ops::Fill>(rt, mask, 0., mask);
+        auto tail = mask->narrow({{0, valid, count - valid}});
+        run<infini::ops::Fill>(rt, tail, -INFINITY, tail);
+    }
     auto table = weight("patch_embedder.position_embedding_table");
     auto embed = [&](const Tensor &axis, size_t n) {
         auto out = Tensor::empty(rt, {count, v.hidden}, dtype);
@@ -103,6 +127,9 @@ Tensor Gemma4VisionEncoder::forward(Runtime &rt, const Tensor &grid, const Tenso
         auto values = linear(attention_input, "self_attn.v_proj")->view({count, v.kv_heads, v.head_dim});
         values = expand_heads(rt, value_norm_.forward(rt, values)->permute({1, 0, 2})->contiguous(rt), v.heads);
         auto scores = gemm(rt, q, k->permute({0, 2, 1}));
+        if (mask) {
+            scores = add(rt, scores, mask);
+        }
         run<infini::ops::Softmax>(rt, scores, int64_t{-1}, std::optional<infini::ops::DataType>{}, scores);
         auto context = gemm(rt, scores, values)->permute({1, 0, 2})->contiguous(rt)->view({count, v.heads * v.head_dim});
         hidden = add(rt, hidden, norm(linear(context, "self_attn.o_proj"), "post_attention_layernorm"));
@@ -112,16 +139,25 @@ Tensor Gemma4VisionEncoder::forward(Runtime &rt, const Tensor &grid, const Tenso
         auto product = multiply(rt, gate, linear(mlp_input, "mlp.up_proj"));
         hidden = add(rt, hidden, norm(linear(product, "mlp.down_proj"), "post_feedforward_layernorm"));
     }
-    const auto tokens = count / (v.pool * v.pool);
+
+    const auto tokens = valid / (v.pool * v.pool);
     if (v.pool > 1) {
-        auto blocks = hidden->view({rows / v.pool, v.pool, cols / v.pool, v.pool, v.hidden})
-                          ->permute({0, 2, 1, 3, 4})
-                          ->contiguous(rt)
-                          ->view({tokens, v.pool * v.pool, v.hidden});
-        auto scaled = multiply(rt, cast(rt, blocks, DataType::kFloat32), 1.0 / (v.pool * v.pool));
-        auto pooled = Tensor::empty(rt, {tokens, v.hidden}, DataType::kFloat32);
-        run<infini::ops::Sum>(rt, scaled, std::optional<std::vector<int64_t>>{{1}}, false, std::optional<infini::ops::DataType>{}, pooled);
+        // Match HF's FP32 weighted matrix product, including its reduction order.
+        const auto capacity = count / (v.pool * v.pool);
+        auto weights = Tensor::empty(rt, {count, capacity}, DataType::kFloat32);
+        run<infini::ops::Fill>(rt, weights, 0., weights);
+        using runtime::Stride;
+        // The selected entries map each valid patch (y, x) to its pooled cell.
+        auto selected = weights->as_strided(
+            {rows / v.pool, cols / v.pool, v.pool, v.pool},
+            {Stride(cols * v.pool * capacity + cols / v.pool), Stride(v.pool * capacity + 1),
+             Stride(cols * capacity), Stride(capacity)});
+        run<infini::ops::Fill>(rt, selected, 1.0 / (v.pool * v.pool), selected);
+        auto pooled = gemm(rt, weights->permute({1, 0}), cast(rt, hidden, DataType::kFloat32))
+                          ->narrow({{0, 0, tokens}});
         hidden = cast(rt, pooled, dtype);
+    } else {
+        hidden = hidden->narrow({{0, 0, valid}});
     }
     hidden = multiply(rt, cast(rt, hidden, DataType::kFloat32), std::sqrt(static_cast<double>(v.hidden)));
     if (v.standardize) {

@@ -52,6 +52,7 @@ struct Gemma4VisionConfig {
     size_t hidden, intermediate, layers, heads, kv_heads, head_dim, patch, pool, positions;
     double eps, theta;
     bool clipped, standardize;
+    uint32_t default_output_length = 0;
 };
 
 struct Gemma4AudioConfig {

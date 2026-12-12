@@ -19,7 +19,14 @@ inline Tensor gemm(Runtime &rt, const Tensor &x, const Tensor &w) {
     auto shape = x->shape();
     shape.back() = w->shape().back();
     auto out = Tensor::empty(rt, shape, x->dtype());
-    run<infini::ops::Gemm>(rt, x, w, std::optional<Tensor>{}, std::optional<float>{1}, std::optional<float>{0}, std::optional<int>{}, std::optional<int>{}, out);
+    // Request full FP32 for media attention and pooling when supported.
+    using Config = infini::ops::GemmConfig;
+    Config precise{Config::Fp32Precision::FullFp32};
+    precise.set_implementation_index(0);
+    const bool full = x->dtype() == DataType::kFloat32 && infini::ops::Gemm::CanMake(precise, execution::detail::view(x), execution::detail::view(w), execution::detail::view(out));
+    Config config{full ? Config::Fp32Precision::FullFp32 : Config::Fp32Precision::DefaultFast};
+    config.set_implementation_index(0);
+    execution::submit<infini::ops::Gemm>(rt, execution::RecordingPolicy::DeviceOnly, config, x, w, std::optional<Tensor>{}, std::optional<float>{1}, std::optional<float>{0}, std::optional<int>{}, std::optional<int>{}, out);
     return out;
 }
 inline Tensor cast(Runtime &rt, const Tensor &x, DataType dtype) {
