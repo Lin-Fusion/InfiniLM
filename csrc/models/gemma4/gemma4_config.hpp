@@ -27,7 +27,6 @@ namespace infinilm::models::gemma4 {
 
 struct Gemma4LayerSpec {
     size_t layer_idx{0};
-    std::string layer_type{"sliding_attention"};
     bool is_sliding{true};
     size_t head_dim{256};
     size_t num_kv_heads{1};
@@ -75,8 +74,8 @@ struct Gemma4ParsedConfig {
     bool vision_bidirectional{false};
     bool attention_k_eq_v{false};
     bool attention_bias{false};
-    size_t hidden_size_per_layer_input{0};
-    size_t vocab_size_per_layer_input{0};
+    size_t hidden_size_per_layer_input{256};
+    size_t vocab_size_per_layer_input{262144};
     std::optional<double> final_logit_softcapping;
     bool tie_word_embeddings{true};
     int64_t pad_token_id{0};
@@ -86,8 +85,6 @@ struct Gemma4ParsedConfig {
     double full_rope_theta{1000000.0};
     double full_partial_rotary_factor{0.25};
 
-    bool has_sliding_layers{false};
-    bool has_full_layers{false};
     size_t first_kv_shared_layer_idx{0};
 
     std::vector<Gemma4LayerSpec> layers;

@@ -109,9 +109,6 @@ private:
     size_t local_layer_begin_{0};
     size_t local_layer_end_{0};
 
-    std::shared_ptr<Gemma4RotaryEmbedding> sliding_rope_;
-    std::shared_ptr<Gemma4RotaryEmbedding> full_rope_;
-
     std::shared_ptr<infinilm::layers::Embedding> embed_tokens_;
     std::shared_ptr<infinilm::layers::Embedding> embed_tokens_per_layer_;
     std::shared_ptr<infinilm::layers::linear::ReplicatedLinear> per_layer_model_projection_;

@@ -20,6 +20,9 @@ size_t require_positive_size(const nlohmann::json &obj, const char *key) {
     if (!obj.contains(key) || obj.at(key).is_null()) {
         throw std::invalid_argument(std::string("Gemma4 config missing required key: ") + key);
     }
+    if (!obj.at(key).is_number_integer()) {
+        throw std::invalid_argument(std::string("Gemma4 requires an integer for ") + key);
+    }
     const int64_t val = obj.at(key).get<int64_t>();
     if (val <= 0) {
         throw std::invalid_argument(std::string("Gemma4 config requires positive ") + key);
@@ -30,6 +33,9 @@ size_t require_positive_size(const nlohmann::json &obj, const char *key) {
 size_t get_nonnegative_size_or(const nlohmann::json &obj, const char *key, size_t default_value) {
     if (!obj.contains(key) || obj.at(key).is_null()) {
         return default_value;
+    }
+    if (!obj.at(key).is_number_integer()) {
+        throw std::invalid_argument(std::string("Gemma4 requires an integer for ") + key);
     }
     const int64_t val = obj.at(key).get<int64_t>();
     if (val < 0) {
@@ -110,18 +116,8 @@ Gemma4ParsedConfig parse_gemma4_config(const infinilm::config::ModelConfig &mode
     cfg.num_attention_heads = require_positive_size(text, "num_attention_heads");
     cfg.num_key_value_heads = require_positive_size(text, "num_key_value_heads");
     cfg.num_global_key_value_heads = get_nonnegative_size_or(text, "num_global_key_value_heads", 0);
-    cfg.head_dim = get_nonnegative_size_or(text, "head_dim", 256);
-    cfg.global_head_dim = get_nonnegative_size_or(text, "global_head_dim", cfg.head_dim);
-    if (cfg.head_dim == 0 || cfg.head_dim % 2 != 0 || cfg.global_head_dim == 0 || cfg.global_head_dim % 2 != 0) {
-        throw std::invalid_argument("Gemma4 head_dim and global_head_dim must be positive even integers");
-    }
-    if (cfg.num_attention_heads % cfg.num_key_value_heads != 0) {
-        throw std::invalid_argument("Gemma4 num_attention_heads must be divisible by num_key_value_heads");
-    }
-    if (cfg.num_global_key_value_heads > 0 && cfg.num_attention_heads % cfg.num_global_key_value_heads != 0) {
-        throw std::invalid_argument("Gemma4 num_attention_heads must be divisible by num_global_key_value_heads");
-    }
-
+    cfg.head_dim = get_nonnegative_size_or(text, "head_dim", cfg.head_dim);
+    cfg.global_head_dim = get_nonnegative_size_or(text, "global_head_dim", cfg.global_head_dim);
     cfg.intermediate_size = require_positive_size(text, "intermediate_size");
     cfg.rms_norm_eps = get_double_or(text, "rms_norm_eps", 1e-6);
     if (!std::isfinite(cfg.rms_norm_eps) || cfg.rms_norm_eps <= 0.0) {
@@ -131,9 +127,7 @@ Gemma4ParsedConfig parse_gemma4_config(const infinilm::config::ModelConfig &mode
     if (cfg.max_position_embeddings == 0) {
         throw std::invalid_argument("Gemma4 max_position_embeddings must be positive");
     }
-    cfg.sliding_window = text.contains("sliding_window") && !text.at("sliding_window").is_null()
-                           ? text.at("sliding_window").get<int64_t>()
-                           : 512;
+    cfg.sliding_window = get_nonnegative_size_or(text, "sliding_window", cfg.sliding_window);
     if (cfg.sliding_window <= 0) {
         throw std::invalid_argument("Gemma4 sliding_window must be positive");
     }
@@ -155,8 +149,8 @@ Gemma4ParsedConfig parse_gemma4_config(const infinilm::config::ModelConfig &mode
     }
     cfg.attention_k_eq_v = get_bool_or(text, "attention_k_eq_v", false);
     cfg.attention_bias = get_bool_or(text, "attention_bias", false);
-    cfg.hidden_size_per_layer_input = get_nonnegative_size_or(text, "hidden_size_per_layer_input", 0);
-    cfg.vocab_size_per_layer_input = get_nonnegative_size_or(text, "vocab_size_per_layer_input", cfg.vocab_size);
+    cfg.hidden_size_per_layer_input = get_nonnegative_size_or(text, "hidden_size_per_layer_input", cfg.hidden_size_per_layer_input);
+    cfg.vocab_size_per_layer_input = get_nonnegative_size_or(text, "vocab_size_per_layer_input", cfg.vocab_size_per_layer_input);
     if (cfg.hidden_size_per_layer_input > 0 && cfg.vocab_size_per_layer_input == 0) {
         throw std::invalid_argument("Gemma4 vocab_size_per_layer_input must be positive when PLE is enabled");
     }
@@ -219,16 +213,13 @@ Gemma4ParsedConfig parse_gemma4_config(const infinilm::config::ModelConfig &mode
         throw std::invalid_argument("Gemma4 layer_types length must match num_hidden_layers");
     }
 
-    // Track the last unshared layer index per layer_type (matching HF kv_sharing_modes).
-    std::unordered_map<std::string, size_t> last_unshared_by_type;
-    for (size_t i = 0; i < cfg.first_kv_shared_layer_idx; ++i) {
-        const auto &lt = layer_types[i];
-        if (lt != "sliding_attention" && lt != "full_attention") {
-            throw std::invalid_argument("Gemma4 unsupported layer_type: " + lt);
-        }
-        last_unshared_by_type[lt] = i;
+    // Transformers serializes only the overridden layers, keyed by decimal index.
+    const auto overrides = text.value("per_layer_config", nlohmann::json{});
+    if (!overrides.is_null() && !overrides.is_object()) {
+        throw std::invalid_argument("Gemma4 per_layer_config must be an object");
     }
-
+    size_t matched = 0;
+    std::unordered_map<std::string, size_t> last_unshared_by_type;
     cfg.layers.resize(cfg.num_hidden_layers);
     for (size_t i = 0; i < cfg.num_hidden_layers; ++i) {
         const auto &lt = layer_types[i];
@@ -237,18 +228,30 @@ Gemma4ParsedConfig parse_gemma4_config(const infinilm::config::ModelConfig &mode
         }
         Gemma4LayerSpec spec;
         spec.layer_idx = i;
-        spec.layer_type = lt;
-        spec.is_sliding = (lt == "sliding_attention");
-        if (spec.is_sliding) {
-            cfg.has_sliding_layers = true;
-        } else {
-            cfg.has_full_layers = true;
-        }
+        spec.is_sliding = lt == "sliding_attention";
         spec.head_dim = spec.is_sliding ? cfg.head_dim : cfg.global_head_dim;
         spec.use_k_eq_v = cfg.attention_k_eq_v && !spec.is_sliding;
-        spec.num_kv_heads = (!spec.is_sliding && cfg.attention_k_eq_v && cfg.num_global_key_value_heads > 0)
+        spec.num_kv_heads = spec.use_k_eq_v && cfg.num_global_key_value_heads
                               ? cfg.num_global_key_value_heads
                               : cfg.num_key_value_heads;
+        if (const auto layer = overrides.find(std::to_string(i)); layer != overrides.end()) {
+            ++matched;
+            if (!layer->is_object()) {
+                throw std::invalid_argument("Gemma4 per_layer_config entries must be objects");
+            }
+            for (auto field = layer->begin(); field != layer->end(); ++field) {
+                if (field.key() == "head_dim") {
+                    spec.head_dim = require_positive_size(*layer, "head_dim");
+                } else if (field.key() == "num_key_value_heads") {
+                    spec.num_kv_heads = require_positive_size(*layer, "num_key_value_heads");
+                } else {
+                    throw std::invalid_argument("Unsupported Gemma4 layer override: " + field.key());
+                }
+            }
+        }
+        if (!spec.head_dim || spec.head_dim % 2 || !spec.num_kv_heads || cfg.num_attention_heads % spec.num_kv_heads) {
+            throw std::invalid_argument("Invalid Gemma4 attention dimensions at layer " + std::to_string(i));
+        }
         spec.sliding_window = spec.is_sliding ? cfg.sliding_window : -1;
 
         if (i >= cfg.first_kv_shared_layer_idx) {
@@ -257,7 +260,12 @@ Gemma4ParsedConfig parse_gemma4_config(const infinilm::config::ModelConfig &mode
                 throw std::invalid_argument("Gemma4 KV-shared layer has no preceding unshared producer of type " + lt);
             }
             spec.kv_source_layer_idx = it->second;
+            const auto &source = cfg.layers[it->second];
+            if (source.head_dim != spec.head_dim || source.num_kv_heads != spec.num_kv_heads) {
+                throw std::invalid_argument("Gemma4 shared KV geometry differs from its producer");
+            }
         } else {
+            last_unshared_by_type[lt] = i;
             spec.kv_source_layer_idx = i;
         }
 
@@ -267,6 +275,9 @@ Gemma4ParsedConfig parse_gemma4_config(const infinilm::config::ModelConfig &mode
         cfg.layers[i] = std::move(spec);
     }
 
+    if (matched != overrides.size()) {
+        throw std::invalid_argument("Invalid Gemma4 per_layer_config layer index");
+    }
     return cfg;
 }
 

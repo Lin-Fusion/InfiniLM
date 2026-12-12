@@ -11,6 +11,7 @@
 #include <base/gelu.h>
 #include <base/mul.h>
 #include <cmath>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -219,16 +220,6 @@ Gemma4TextModel::Gemma4TextModel(infinilm::runtime::Runtime &runtime,
                                  backends::AttentionBackend attention_backend)
     : parsed_config_(parsed_config), dtype_(model_config->get_dtype()) {
     runtime.assertOwnerThread();
-    if (parsed_config_.has_sliding_layers) {
-        sliding_rope_ = std::make_shared<Gemma4RotaryEmbedding>(runtime, parsed_config_.head_dim,
-                                                                parsed_config_.max_position_embeddings, parsed_config_.sliding_rope_theta, 1.0, dtype_);
-    }
-    if (parsed_config_.has_full_layers) {
-        full_rope_ = std::make_shared<Gemma4RotaryEmbedding>(runtime, parsed_config_.global_head_dim,
-                                                             parsed_config_.max_position_embeddings, parsed_config_.full_rope_theta,
-                                                             parsed_config_.full_partial_rotary_factor, dtype_);
-    }
-
     embed_tokens_ = this->bind_child(
         "embed_tokens",
         std::make_shared<infinilm::layers::Embedding>(
@@ -254,14 +245,21 @@ Gemma4TextModel::Gemma4TextModel(infinilm::runtime::Runtime &runtime,
     const parallel::Topology topology(
         static_cast<size_t>(rank_info.tp_size), rank_info.pp_size, rank_info.pp_stage);
     std::tie(local_layer_begin_, local_layer_end_) = topology.layer_range(parsed_config_.num_hidden_layers);
+    std::map<std::pair<bool, size_t>, std::shared_ptr<Gemma4RotaryEmbedding>> ropes;
     layers_.reserve(local_layer_end_ - local_layer_begin_);
     for (size_t i = local_layer_begin_; i < local_layer_end_; ++i) {
         const auto &spec = parsed_config_.layers.at(i);
-        auto rope = spec.is_sliding ? sliding_rope_ : full_rope_;
+        auto &rope = ropes[{spec.is_sliding, spec.head_dim}];
+        if (!rope) {
+            rope = std::make_shared<Gemma4RotaryEmbedding>(
+                runtime, spec.head_dim, parsed_config_.max_position_embeddings,
+                spec.is_sliding ? parsed_config_.sliding_rope_theta : parsed_config_.full_rope_theta,
+                spec.is_sliding ? 1.0 : parsed_config_.full_partial_rotary_factor, dtype_);
+        }
         layers_.push_back(this->bind_child(
             "layers." + std::to_string(i),
             std::make_shared<Gemma4TextDecoderLayer>(
-                runtime, parsed_config_, i, rank_info, attention_backend, std::move(rope), dtype_)));
+                runtime, parsed_config_, i, rank_info, attention_backend, rope, dtype_)));
     }
 
     norm_ = this->bind_child(

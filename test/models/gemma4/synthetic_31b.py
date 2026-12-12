@@ -160,14 +160,14 @@ def main():
     config = model.config.to_dict()
     config["architectures"] = ["Gemma4ForConditionalGeneration"]
     config["dtype"] = "bfloat16"
-    # HF serializes the original checkpoint's global fields as per-layer overrides.
-    full = model.config.text_config.per_layer_config[5]
-    config["text_config"]["global_head_dim"] = full.head_dim
-    config["text_config"]["num_global_key_value_heads"] = full.num_key_value_heads
-    config["text_config"].pop("per_layer_config", None)
-    for depth in range(1, 7):
+    text = config["text_config"]
+    overrides = text["per_layer_config"]
+    for depth in range(1, text["num_hidden_layers"] + 1):
         with tempfile.TemporaryDirectory() as path:
-            text = config["text_config"]
+            # Keep the serialized overrides for just the layers in this prefix.
+            text["per_layer_config"] = {
+                k: v for k, v in overrides.items() if int(k) < depth
+            }
             text["num_hidden_layers"] = depth
             text["layer_types"] = model.config.text_config.layer_types[:depth]
             Path(path, "config.json").write_text(json.dumps(config))
