@@ -156,7 +156,7 @@ Tensor Gemma4AudioEncoder::forward(Runtime &rt, const Tensor &mel) const {
         auto padded = filled(rt, {1, a.hidden, frames + a.kernel - 1}, dtype, 0.);
         padded->squeeze(0)->narrow({{1, a.kernel - 1, frames}})->copy_from(rt, signal->permute({1, 0}));
         auto conv = Tensor::empty(rt, {1, a.hidden, frames}, dtype);
-        run_eager<infini::ops::Convolution>(rt, padded, weight("lconv1d.depthwise_conv1d.weight"), none, std::vector<int64_t>{1}, std::vector<int64_t>{0}, std::vector<int64_t>{1}, false, std::vector<int64_t>{0}, static_cast<int64_t>(a.hidden), conv);
+        run<infini::ops::Convolution>(rt, padded, weight("lconv1d.depthwise_conv1d.weight"), none, std::vector<int64_t>{1}, std::vector<int64_t>{0}, std::vector<int64_t>{1}, false, std::vector<int64_t>{0}, static_cast<int64_t>(a.hidden), conv);
         auto x = norm(clip(conv->squeeze(0)->permute({1, 0})->contiguous(rt)), "lconv1d.conv_norm", a.eps);
         run<infini::ops::Silu>(rt, x, x);
         hidden = add(rt, hidden, linear(x, "lconv1d.linear_end"));
