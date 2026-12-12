@@ -3,9 +3,12 @@
 #include "../../layers/normalization/rmsnorm.hpp"
 #include <base/add.h>
 #include <base/cast.h>
+#include <base/convolution.h>
 #include <base/gemm.h>
+#include <base/layer_norm.h>
 #include <base/mul.h>
-#include <eager_config.h>
+#include <base/rms_norm.h>
+#include <base/softmax.h>
 namespace infinilm::models::gemma4::model_ops {
 using runtime::DataType;
 using runtime::Runtime;
@@ -16,19 +19,36 @@ void run(Runtime &rt, Args &&...args) {
     execution::submit<Op>(rt, execution::RecordingPolicy::DeviceOnly, config, std::forward<Args>(args)...);
 }
 
-inline infini::ops::EagerConfig eager_config() {
-    infini::ops::EagerConfig config;
+template <class Config, class Mode>
+Config automatic(Mode mode) {
+    Config config{mode};
     config.set_implementation_index(infini::ops::Config::kAutomaticImplementation);
     return config;
 }
 
-template <typename Op, typename... Args>
-void run_eager(Runtime &rt, Args &&...args) {
-    execution::submit<Op>(rt, execution::RecordingPolicy::DeviceOnly, eager_config(), std::forward<Args>(args)...);
+inline auto rms_config(const Tensor &input) {
+    using Config = infini::ops::RmsNormConfig;
+    return automatic<Config>(input->dtype() == DataType::kBFloat16 ? Config::Reduction::StableFp32 : Config::Reduction::Default);
+}
+
+inline auto softmax_config(const Tensor &scores) {
+    using Config = infini::ops::SoftmaxConfig;
+    const auto type = scores->dtype();
+    return automatic<Config>(type == DataType::kBFloat16 || type == DataType::kFloat16 ? Config::Precision::Fp32Recompute : Config::Precision::Default);
+}
+
+inline auto layer_norm_config() {
+    using Config = infini::ops::LayerNormConfig;
+    return automatic<Config>(Config::Reduction::Welford);
+}
+
+inline auto convolution_config() {
+    using Config = infini::ops::ConvolutionConfig;
+    return automatic<Config>(Config::Algorithm::ImplicitPrecompGemm);
 }
 
 inline Tensor rms_norm(Runtime &rt, const layers::RMSNorm &norm, const Tensor &input) {
-    return norm.forward(rt, input, execution::RecordingPolicy::DeviceOnly, eager_config());
+    return norm.forward(rt, input, execution::RecordingPolicy::DeviceOnly, rms_config(input));
 }
 
 inline Tensor gemm(Runtime &rt, const Tensor &x, const Tensor &w) {

@@ -120,7 +120,7 @@ Tensor Gemma4VisionEncoder::forward(Runtime &rt, const std::vector<Tensor> &grid
             const auto size = values->shape().back();
             auto flat = values->view({values->numel() / size, size});
             auto out = Tensor::empty(rt, flat->shape(), dtype);
-            run_eager<infini::ops::RmsNorm>(rt, flat, weight(prefix + name + ".weight"), static_cast<float>(v.eps), out);
+            execution::submit<infini::ops::RmsNorm>(rt, execution::RecordingPolicy::DeviceOnly, rms_config(flat), flat, weight(prefix + name + ".weight"), static_cast<float>(v.eps), out);
             return out->view(values->shape());
         };
         auto linear = [&](Tensor values, const std::string &name) {
@@ -156,7 +156,7 @@ Tensor Gemma4VisionEncoder::forward(Runtime &rt, const std::vector<Tensor> &grid
         if (mask) {
             scores = add(rt, scores->view({batch, v.heads * width, width}), mask)->view(scores->shape());
         }
-        run_eager<infini::ops::Softmax>(rt, scores, int64_t{-1}, std::optional<infini::ops::DataType>{}, scores);
+        execution::submit<infini::ops::Softmax>(rt, execution::RecordingPolicy::DeviceOnly, softmax_config(scores), scores, int64_t{-1}, std::optional<infini::ops::DataType>{}, scores);
         auto context = gemm(rt, scores, values)->view({batch, v.heads, width, v.head_dim})->permute({0, 2, 1, 3})->contiguous(rt)->view({count, v.heads * v.head_dim});
         hidden = add(rt, hidden, norm(linear(context, "self_attn.o_proj"), "post_attention_layernorm"));
         auto mlp_input = norm(hidden, "pre_feedforward_layernorm");

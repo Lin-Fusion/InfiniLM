@@ -64,7 +64,7 @@ Tensor local_attention(Runtime &rt, const Gemma4AudioConfig &a, Tensor q, Tensor
                 mask(hi - begin, end - hi);
             }
         }
-        run_eager<infini::ops::Softmax>(rt, logits, int64_t{-1}, std::optional<infini::ops::DataType>{}, logits);
+        run<infini::ops::Softmax>(rt, logits, int64_t{-1}, std::optional<infini::ops::DataType>{}, logits);
         auto result = gemm(rt, logits, values->narrow({{1, begin, width}})->contiguous(rt));
         output->narrow({{0, start, length}})->copy_from(rt, result->permute({1, 0, 2})->contiguous(rt)->view({length, a.hidden}));
     }
@@ -91,10 +91,10 @@ Tensor Gemma4AudioEncoder::forward(Runtime &rt, const Tensor &mel) const {
         const auto channels = weight->size(0);
         auto output = Tensor::empty(rt, {1, frames, bins, channels}, dtype);
         auto conv = output->permute({0, 3, 1, 2});
-        run_eager<infini::ops::Convolution>(rt, hidden, weight, none, std::vector<int64_t>(2, a.stride), std::vector<int64_t>(2, a.subsample_kernel / 2), std::vector<int64_t>{1, 1}, false, std::vector<int64_t>{0, 0}, int64_t{1}, conv);
+        execution::submit<infini::ops::Convolution>(rt, execution::RecordingPolicy::DeviceOnly, convolution_config(), hidden, weight, none, std::vector<int64_t>(2, a.stride), std::vector<int64_t>(2, a.subsample_kernel / 2), std::vector<int64_t>{1, 1}, false, std::vector<int64_t>{0, 0}, int64_t{1}, conv);
         auto last = output->view({frames * bins, channels});
         auto norm = Tensor::empty(rt, last->shape(), dtype);
-        run_eager<infini::ops::LayerNorm>(rt, last, w(prefix + "norm.weight"), none, static_cast<float>(a.eps), norm);
+        execution::submit<infini::ops::LayerNorm>(rt, execution::RecordingPolicy::DeviceOnly, layer_norm_config(), last, w(prefix + "norm.weight"), none, static_cast<float>(a.eps), norm);
         run<infini::ops::Relu>(rt, norm, norm);
         hidden = norm->view({1, frames, bins, channels});
         if (i == 0) {
@@ -112,7 +112,7 @@ Tensor Gemma4AudioEncoder::forward(Runtime &rt, const Tensor &mel) const {
         auto weight = [&](const std::string &name) { return w(prefix + name); };
         auto norm = [&](Tensor x, const std::string &name, double eps = 1.e-6) {
             auto out = Tensor::empty(rt, x->shape(), dtype);
-            run_eager<infini::ops::RmsNorm>(rt, x, weight(name + ".weight"), static_cast<float>(eps), out);
+            execution::submit<infini::ops::RmsNorm>(rt, execution::RecordingPolicy::DeviceOnly, rms_config(x), x, weight(name + ".weight"), static_cast<float>(eps), out);
             return out;
         };
         auto clip = [&](Tensor x) {
