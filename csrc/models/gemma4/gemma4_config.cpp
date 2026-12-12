@@ -137,6 +137,7 @@ Gemma4ParsedConfig parse_gemma4_config(const infinilm::config::ModelConfig &mode
     }
     cfg.first_kv_shared_layer_idx = cfg.num_hidden_layers - cfg.num_kv_shared_layers;
     cfg.use_double_wide_mlp = get_bool_or(text, "use_double_wide_mlp", false);
+    cfg.vision_bidirectional = text.contains("use_bidirectional_attention") && text.at("use_bidirectional_attention") == "vision";
     cfg.attention_k_eq_v = get_bool_or(text, "attention_k_eq_v", false);
     cfg.attention_bias = get_bool_or(text, "attention_bias", false);
     cfg.hidden_size_per_layer_input = get_nonnegative_size_or(text, "hidden_size_per_layer_input", 0);

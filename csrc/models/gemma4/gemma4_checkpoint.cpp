@@ -7,6 +7,7 @@
 #include "../../parallel/topology.hpp"
 #include "runtime/runtime.hpp"
 #include <exception>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -127,6 +128,10 @@ std::vector<infinilm::runtime::Tensor> gemma4_allocate_kv_cache_tensors(
             const auto *static_cfg = dynamic_cast<const cache::StaticKVCacheConfig *>(cache_config);
             if (static_cfg == nullptr) {
                 throw std::runtime_error("gemma4_allocate_kv_cache_tensors: invalid static kv cache config type");
+            }
+            if (parsed_config.vision_bidirectional
+                && (static_cfg->max_cache_len() == 0 || static_cfg->max_cache_len() == std::numeric_limits<runtime::Size>::max())) {
+                throw std::invalid_argument("Gemma4 vision attention requires an explicit static max_cache_len");
             }
             if (static_cfg->max_batch_size() != 1) {
                 throw std::invalid_argument("Gemma4 static cache requires one physical row");

@@ -1,0 +1,200 @@
+"""Compare every decoder prefix against eager HF on a small 5:1 Gemma 4."""
+
+import json
+import tempfile
+from pathlib import Path
+
+import numpy as np
+import torch
+from safetensors.torch import save_file
+from test_gemma4_text import (
+    DistConfig,
+    InferEngine,
+    StaticKVCacheConfig,
+    _tensor_to_numpy_f32,
+    load_model_state_dict_by_file,
+)
+from test_gemma4_text import infinicore as core
+from transformers import Gemma4Config, Gemma4ForConditionalGeneration
+
+
+def make_model():
+    cfg = Gemma4Config(
+        image_token_id=127,
+        audio_config=None,
+        text_config=dict(
+            vocab_size=128,
+            hidden_size=256,
+            intermediate_size=512,
+            num_hidden_layers=6,
+            num_attention_heads=4,
+            num_key_value_heads=2,
+            num_global_key_value_heads=1,
+            head_dim=64,
+            global_head_dim=128,
+            max_position_embeddings=128,
+            sliding_window=5,
+            hidden_size_per_layer_input=0,
+            num_kv_shared_layers=0,
+            attention_k_eq_v=True,
+            use_bidirectional_attention="vision",
+            layer_types=["sliding_attention"] * 5 + ["full_attention"],
+            rope_parameters={
+                "sliding_attention": {"rope_type": "default", "rope_theta": 10000.0},
+                "full_attention": {
+                    "rope_type": "proportional",
+                    "rope_theta": 1000000.0,
+                    "partial_rotary_factor": 0.25,
+                },
+            },
+        ),
+        vision_config=dict(
+            hidden_size=128,
+            intermediate_size=256,
+            num_hidden_layers=1,
+            num_attention_heads=2,
+            num_key_value_heads=2,
+            head_dim=64,
+            position_embedding_size=32,
+            patch_size=4,
+            pooling_kernel_size=2,
+            standardize=True,
+            use_clipped_linears=False,
+        ),
+    )
+    cfg._attn_implementation = "eager"
+    return Gemma4ForConditionalGeneration(cfg).bfloat16().eval()
+
+
+def inputs(count, pixels):
+    ids = [2, 7]
+    ranges = []
+    for i in range(count):
+        ranges.extend([len(ids), len(ids) + 4])
+        ids.extend([127] * 4 + [10 + i])
+    ids.extend([15, 18, 27])
+    x = torch.tensor([ids])
+    hf = {"input_ids": x}
+    native = {}
+    if count:
+        xy = torch.tensor([[i % 4, i // 4] for i in range(16)])
+        hf.update(
+            pixel_values=pixels[:count],
+            image_position_ids=xy.repeat(count, 1, 1),
+            mm_token_type_ids=(x == 127).long(),
+        )
+        native.update(
+            pixel_values=[core.from_torch(p.reshape(4, 4, -1)) for p in pixels[:count]],
+            image_position_ids=[
+                core.from_torch(xy.T.contiguous()) for _ in range(count)
+            ],
+            visual_token_ranges=ranges,
+        )
+    n = len(ids)
+    native.update(
+        input_ids=core.from_list(x.masked_fill(x == 127, 0).tolist(), dtype=core.int64),
+        position_ids=core.from_list([list(range(n))], dtype=core.int64),
+        past_kv_lengths=core.from_list([0], dtype=core.int32),
+        total_kv_lengths=core.from_list([n], dtype=core.int32),
+        input_offsets=core.from_list([0, n], dtype=core.int32),
+        sample_all_positions=True,
+        temperature=0.0,
+        top_k=1,
+        top_p=1.0,
+    )
+    return hf, native
+
+
+@torch.inference_mode()
+def main():
+    torch.manual_seed(42)
+    model = make_model()
+    pixels = torch.rand(2, 16, 48)
+    samples = [inputs(n, pixels) for n in range(3)]
+    expected = []
+    generated = []
+    for hf, _ in samples:
+        out = model(**hf, use_cache=False, output_hidden_states=True)
+        hidden = out.hidden_states
+        logits = []
+        for h in hidden[1:-1]:
+            y = model.lm_head(model.model.language_model.norm(h))
+            cap = model.config.text_config.final_logit_softcapping
+            if cap:
+                y = (y / cap).tanh() * cap
+            logits.append(y.float().numpy())
+        expected.append(logits + [out.logits.float().numpy()])
+        tokens = model.generate(**hf, do_sample=False, max_new_tokens=8, use_cache=True)
+        generated.append(tokens[0, hf["input_ids"].shape[1] :].tolist())
+    config = model.config.to_dict()
+    config["architectures"] = ["Gemma4ForConditionalGeneration"]
+    config["dtype"] = "bfloat16"
+    # HF serializes the original checkpoint's global fields as per-layer overrides.
+    full = model.config.text_config.per_layer_config[5]
+    config["text_config"]["global_head_dim"] = full.head_dim
+    config["text_config"]["num_global_key_value_heads"] = full.num_key_value_heads
+    config["text_config"].pop("per_layer_config", None)
+    weights = {k: v for k, v in model.state_dict().items() if k != "lm_head.weight"}
+    for depth in range(1, 7):
+        with tempfile.TemporaryDirectory() as path:
+            text = config["text_config"]
+            text["num_hidden_layers"] = depth
+            text["layer_types"] = model.config.text_config.layer_types[:depth]
+            Path(path, "config.json").write_text(json.dumps(config))
+            save_file(
+                {
+                    k: v
+                    for k, v in weights.items()
+                    if not k.startswith("model.language_model.layers.")
+                    or int(k.split(".")[3]) < depth
+                },
+                str(Path(path, "model.safetensors")),
+            )
+            engine = InferEngine(
+                path,
+                device=core.device("metax", 0),
+                distributed_config=DistConfig(1),
+                cache_config=StaticKVCacheConfig(max_batch_size=1, max_cache_len=64),
+                attention_backend="default",
+            )
+            load_model_state_dict_by_file(engine, path, dtype=engine.dtype)
+            for count, (_, native) in enumerate(samples):
+                actual = _tensor_to_numpy_f32(engine.forward_raw(**native)["logits"])
+                ref = expected[count][depth - 1]
+                print(depth, count, np.abs(actual - ref).max(), flush=True)
+                np.testing.assert_allclose(actual, ref, atol=0.15, rtol=0.05)
+                if depth == 6:
+                    tokens = [int(actual[0, -1].argmax())]
+                    for step in range(len(generated[count]) - 1):
+                        pos = actual.shape[1] + step
+                        result = engine.forward_raw(
+                            core.from_list([[tokens[-1]]], dtype=core.int64),
+                            position_ids=core.from_list([[pos]], dtype=core.int64),
+                            past_kv_lengths=core.from_list([pos], dtype=core.int32),
+                            total_kv_lengths=core.from_list(
+                                [pos + 1], dtype=core.int32
+                            ),
+                            input_offsets=core.from_list([0, 1], dtype=core.int32),
+                            sample_all_positions=False,
+                            temperature=0.0,
+                            top_k=1,
+                            top_p=1.0,
+                        )
+                        tokens.append(
+                            int(_tensor_to_numpy_f32(result["logits"]).argmax())
+                        )
+                    print("greedy", count, tokens, generated[count], flush=True)
+                    assert tokens == generated[count]
+                if count == 2:
+                    changed = pixels.clone()
+                    changed[1] = 1 - changed[1]
+                    other = _tensor_to_numpy_f32(
+                        engine.forward_raw(**inputs(2, changed)[1])["logits"]
+                    )
+                    np.testing.assert_array_equal(actual[:, :7], other[:, :7])
+                    assert not np.array_equal(actual[:, 7:], other[:, 7:])
+            del engine
+
+
+if __name__ == "__main__":
+    main()

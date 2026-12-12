@@ -89,21 +89,33 @@ void apply_sliding_causal_mask(infinilm::runtime::Runtime &runtime,
                                size_t past_len,
                                size_t kv_start,
                                bool is_sliding,
-                               int64_t sliding_window) {
+                               int64_t sliding_window, const std::vector<size_t> *ranges) {
     const auto device_type = runtime.device().type();
     constexpr auto policy = infinilm::execution::RecordingPolicy::DeviceOnly;
     const int64_t d_causal = static_cast<int64_t>(past_len) - static_cast<int64_t>(kv_start);
     const double neg_inf = -std::numeric_limits<double>::infinity();
 
-    // Zero masked elements in scores before adding -inf to avoid (+inf + -inf) -> NaN.
-    infinilm::execution::submit<infini::ops::Tril>(
-        runtime, policy, infini::ops::Tril::DefaultConfig(device_type), scores, d_causal, scores);
+    // Transformers create_masks_for_vision_model keeps full attention causal.
+    if (!ranges) {
+        infinilm::execution::submit<infini::ops::Tril>(
+            runtime, policy, infini::ops::Tril::DefaultConfig(device_type), scores, d_causal, scores);
+    }
 
     auto mask = infinilm::runtime::Tensor::empty(runtime, {1, seq_len, kv_len}, scores->dtype());
     infinilm::execution::submit<infini::ops::Fill>(
         runtime, policy, infini::ops::Fill::DefaultConfig(device_type), mask, neg_inf, mask);
     infinilm::execution::submit<infini::ops::Triu>(
         runtime, policy, infini::ops::Triu::DefaultConfig(device_type), mask, d_causal + 1, mask);
+    if (ranges) {
+        // Clear each same-image block before intersecting with the window below.
+        for (size_t i = 0; i < ranges->size(); i += 2) {
+            const size_t start = ranges->at(i);
+            const size_t length = ranges->at(i + 1) - start;
+            auto block = mask->narrow({{1, start, length}, {2, past_len - kv_start + start, length}});
+            infinilm::execution::submit<infini::ops::Fill>(
+                runtime, policy, infini::ops::Fill::DefaultConfig(device_type), block, 0.0, block);
+        }
+    }
     infinilm::execution::submit<infini::ops::Add>(
         runtime, policy, infini::ops::Add::DefaultConfig(device_type), scores, mask, scores);
 
@@ -262,7 +274,7 @@ infinilm::runtime::Tensor Gemma4TextAttention::reshape_and_norm_heads_(
 infinilm::runtime::Tensor Gemma4TextAttention::forward(
     const infinilm::runtime::Tensor &positions,
     const infinilm::runtime::Tensor &hidden_states,
-    infinilm::global_state::ForwardContext &forward_context) const {
+    infinilm::global_state::ForwardContext &forward_context, const std::vector<size_t> *visual_token_ranges) const {
     auto &runtime = forward_context.require_runtime();
     runtime.assertOwnerThread();
     if (&runtime != construction_owner_) {
@@ -271,13 +283,13 @@ infinilm::runtime::Tensor Gemma4TextAttention::forward(
     if (attention_backend_ != backends::AttentionBackend::STATIC_ATTN) {
         throw std::runtime_error("Gemma4TextAttention: only STATIC_ATTN backend is currently supported");
     }
-    return forward_static_(positions, hidden_states, forward_context);
+    return forward_static_(positions, hidden_states, forward_context, visual_token_ranges);
 }
 
 infinilm::runtime::Tensor Gemma4TextAttention::forward_static_(
     const infinilm::runtime::Tensor &positions,
     const infinilm::runtime::Tensor &hidden_states,
-    infinilm::global_state::ForwardContext &forward_context) const {
+    infinilm::global_state::ForwardContext &forward_context, const std::vector<size_t> *visual_token_ranges) const {
     auto &runtime = forward_context.require_runtime();
     if (hidden_states->ndim() != 3 || hidden_states->size(2) != hidden_size_) {
         throw std::invalid_argument("Gemma4TextAttention expects [batch, seq_len, hidden_size]");
@@ -393,7 +405,7 @@ infinilm::runtime::Tensor Gemma4TextAttention::forward_static_(
             std::optional<int>{}, std::optional<int>{}, scores);
 
         apply_sliding_causal_mask(
-            runtime, scores, seq_len, kv_len, past_len, kv_start, spec_.is_sliding, spec_.sliding_window);
+            runtime, scores, seq_len, kv_len, past_len, kv_start, spec_.is_sliding, spec_.sliding_window, spec_.is_sliding ? visual_token_ranges : nullptr);
 
         infinilm::execution::submit<infini::ops::Softmax>(
             runtime, policy, infini::ops::Softmax::DefaultConfig(device_type),

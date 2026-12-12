@@ -66,14 +66,14 @@ public:
 
     infinilm::runtime::Tensor forward(const infinilm::runtime::Tensor &positions,
                                       const infinilm::runtime::Tensor &hidden_states,
-                                      infinilm::global_state::ForwardContext &forward_context) const;
+                                      infinilm::global_state::ForwardContext &forward_context, const std::vector<size_t> *visual_token_ranges) const;
 
     const Gemma4LayerSpec &spec() const noexcept { return spec_; }
 
 private:
     infinilm::runtime::Tensor forward_static_(const infinilm::runtime::Tensor &positions,
                                               const infinilm::runtime::Tensor &hidden_states,
-                                              infinilm::global_state::ForwardContext &forward_context) const;
+                                              infinilm::global_state::ForwardContext &forward_context, const std::vector<size_t> *visual_token_ranges) const;
 
     infinilm::runtime::Tensor reshape_and_norm_heads_(
         infinilm::runtime::Runtime &runtime,

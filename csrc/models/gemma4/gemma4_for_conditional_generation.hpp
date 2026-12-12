@@ -20,6 +20,8 @@ namespace infinilm::models::gemma4 {
  */
 class Gemma4Model : public infinilm::weights::ModelWeights {
 public:
+    runtime::Tensor embedding_weight() const { return language_model_->embedding_weight(); }
+
     Gemma4Model(infinilm::runtime::Runtime &runtime,
                 std::shared_ptr<infinilm::config::ModelConfig> model_config,
                 const Gemma4ParsedConfig &parsed_config,
@@ -63,6 +65,7 @@ private:
 
     Gemma4ParsedConfig parsed_config_;
     std::shared_ptr<Gemma4Model> model_;
+    std::optional<runtime::DataType> head_output_dtype_;
     std::shared_ptr<infinilm::layers::linear::ReplicatedLinear> lm_head_;
     infinilm::runtime::Tensor last_token_shift_;
     std::optional<double> final_logit_softcapping_;

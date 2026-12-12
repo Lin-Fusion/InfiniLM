@@ -148,10 +148,6 @@ class Gemma4Processor(BasicLLMProcessor):
         spans = request.mm_token_index_mappings
         if not spans:
             return inputs
-        if self.config.text_config.use_bidirectional_attention == "vision":
-            raise ValueError(
-                "This configuration requires bidirectional vision attention"
-            )
         if scheduler_output.prefix_hit_len:
             raise ValueError("Cached prefill of Gemma 4 media is unsupported")
         ids = list(request.prompt_token_ids)

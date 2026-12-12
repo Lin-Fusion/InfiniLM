@@ -1379,13 +1379,13 @@ def _remap_gemma4(state_dict, config=None, defer_tie: bool = False):
                     continue
         remapped[key] = tensor
 
-    if not defer_tie:
-        tie_flag = _gemma4_cfg_get(text_cfg, "tie_word_embeddings", None)
-        if tie_flag is None:
-            tie_flag = _gemma4_cfg_get(config, "tie_word_embeddings", True)
-        embed_key = "model.language_model.embed_tokens.weight"
-        if tie_flag and "lm_head.weight" not in remapped and embed_key in remapped:
-            remapped["lm_head.weight"] = remapped[embed_key]
+    # The native tied head projects directly with the embedding weight.
+    # It has no separate load target, including for non-streaming callers.
+    tie_flag = _gemma4_cfg_get(text_cfg, "tie_word_embeddings", None)
+    if tie_flag is None:
+        tie_flag = _gemma4_cfg_get(config, "tie_word_embeddings", True)
+    if tie_flag:
+        remapped.pop("lm_head.weight", None)
 
     return remapped
 

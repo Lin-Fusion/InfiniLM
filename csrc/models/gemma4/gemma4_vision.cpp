@@ -47,10 +47,11 @@ Tensor Gemma4VisionEncoder::forward(Runtime &rt, const Tensor &grid, const Tenso
     auto weight = [&](const std::string &name) { return local_weights_.at(name).tensor(); };
     const auto patch_weight = weight("patch_embedder.input_proj.weight");
     const auto dtype = patch_weight->dtype();
-    auto pixels = cast(rt, grid->view({count, grid->size(2)}), dtype);
-    auto half = Tensor::empty(rt, {1}, dtype);
+    // Match Gemma4VisionPatchEmbedder: center the original pixels before rounding.
+    auto pixels = grid->view({count, grid->size(2)});
+    auto half = Tensor::empty(rt, {1}, pixels->dtype());
     run<infini::ops::Fill>(rt, half, -0.5, half);
-    auto hidden = gemm(rt, multiply(rt, add(rt, pixels, half), 2.0), patch_weight->permute({1, 0}));
+    auto hidden = gemm(rt, cast(rt, multiply(rt, add(rt, pixels, half), 2.0), dtype), patch_weight->permute({1, 0}));
     if (!positions || positions->device() != rt.device() || positions->dtype() != DataType::kInt64 || positions->shape() != runtime::Shape{2, count} || !positions->is_contiguous()) {
         throw std::invalid_argument("Invalid Gemma4 patch coordinates");
     }
@@ -91,8 +92,9 @@ Tensor Gemma4VisionEncoder::forward(Runtime &rt, const Tensor &grid, const Tenso
             for (size_t axis = 0; axis < 2; ++axis) {
                 auto part = normalized->narrow({{2, axis * (v.head_dim / 2), v.head_dim / 2}});
                 auto contiguous = part->contiguous(rt);
-                rope_.forward(rt, contiguous, axis == 0 ? x : y);
-                part->copy_from(rt, contiguous);
+                // HF rounds both BF16 products before adding on each spatial axis.
+                auto rotated = rope_.rotate_text(rt, contiguous->view({1, count, heads, v.head_dim / 2}), axis == 0 ? x : y);
+                part->copy_from(rt, rotated->view(part->shape()));
             }
             return normalized->permute({1, 0, 2})->contiguous(rt);
         };

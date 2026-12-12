@@ -111,16 +111,23 @@ Gemma4ForConditionalGeneration::Gemma4ForConditionalGeneration(
     try {
         model_config_ = model_config;
         parsed_config_ = parse_gemma4_config(*model_config_);
+        const auto tp = static_cast<size_t>(rank_info.tp_size);
+        if (parsed_config_.vision_bidirectional && (tp == 0 || parsed_config_.num_attention_heads % tp || parsed_config_.num_key_value_heads % tp || parsed_config_.num_global_key_value_heads % tp)) {
+            throw std::invalid_argument("Gemma4 TP must divide query, local KV and global KV head counts");
+        }
         const auto dtype = model_config_->get_dtype();
         const auto head_output_dtype = resolve_lm_head_output_dtype(*model_config_, runtime.device(), dtype);
 
         model_ = this->bind_child(
             "model",
             std::make_shared<Gemma4Model>(runtime, model_config_, parsed_config_, rank_info, attention_backend));
-        lm_head_ = this->bind_child(
-            "lm_head",
-            std::make_shared<infinilm::layers::linear::ReplicatedLinear>(
-                runtime, parsed_config_.hidden_size, parsed_config_.vocab_size, false, dtype, head_output_dtype));
+        head_output_dtype_ = head_output_dtype;
+        if (!parsed_config_.tie_word_embeddings) {
+            lm_head_ = this->bind_child(
+                "lm_head",
+                std::make_shared<infinilm::layers::linear::ReplicatedLinear>(
+                    runtime, parsed_config_.hidden_size, parsed_config_.vocab_size, false, dtype, head_output_dtype));
+        }
 
         shift_host = infinilm::runtime::Tensor::from_blob(
             &shift_value, {1}, infinilm::runtime::DataType::kInt32,
@@ -221,9 +228,12 @@ Gemma4ForConditionalGeneration::Output Gemma4ForConditionalGeneration::forward(
                 gathered_hidden);
             lm_head_input = gathered_hidden->view({1, num_requests, hidden_states->size(2)});
         }
+    } else if (!input.sample_all_positions && hidden_states->size(1) > 1) {
+        lm_head_input = hidden_states->narrow({{1, hidden_states->size(1) - 1, 1}});
     }
 
-    auto logits = lm_head_->forward(runtime, lm_head_input);
+    auto logits = lm_head_ ? lm_head_->forward(runtime, lm_head_input)
+                           : layers::linear::dense_projection(runtime, lm_head_input, model_->embedding_weight(), std::nullopt, 1.0F, head_output_dtype_);
     logits = apply_final_logit_softcapping_(runtime, logits);
     return {logits, hidden_states};
 }

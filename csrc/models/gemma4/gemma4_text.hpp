@@ -56,7 +56,7 @@ public:
         const infinilm::runtime::Tensor &positions,
         const infinilm::runtime::Tensor &hidden_states,
         const std::optional<infinilm::runtime::Tensor> &per_layer_input,
-        infinilm::global_state::ForwardContext &forward_context) const;
+        infinilm::global_state::ForwardContext &forward_context, const std::vector<size_t> *visual_token_ranges) const;
 
     size_t layer_idx() const noexcept { return layer_idx_; }
 
@@ -86,6 +86,8 @@ private:
  */
 class Gemma4TextModel : public infinilm::weights::ModelWeights {
 public:
+    runtime::Tensor embedding_weight() const { return embed_tokens_->weight(); }
+
     Gemma4TextModel(infinilm::runtime::Runtime &runtime,
                     std::shared_ptr<infinilm::config::ModelConfig> model_config,
                     const Gemma4ParsedConfig &parsed_config,

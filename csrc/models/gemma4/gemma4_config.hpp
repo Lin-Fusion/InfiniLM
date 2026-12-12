@@ -78,6 +78,7 @@ struct Gemma4ParsedConfig {
     int64_t sliding_window{512};
     size_t num_kv_shared_layers{0};
     bool use_double_wide_mlp{false};
+    bool vision_bidirectional{false};
     bool attention_k_eq_v{false};
     bool attention_bias{false};
     size_t hidden_size_per_layer_input{0};

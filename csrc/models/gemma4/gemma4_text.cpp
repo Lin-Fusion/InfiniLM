@@ -173,12 +173,12 @@ infinilm::runtime::Tensor Gemma4TextDecoderLayer::forward(
     const infinilm::runtime::Tensor &positions,
     const infinilm::runtime::Tensor &hidden_states,
     const std::optional<infinilm::runtime::Tensor> &per_layer_input,
-    infinilm::global_state::ForwardContext &forward_context) const {
+    infinilm::global_state::ForwardContext &forward_context, const std::vector<size_t> *visual_token_ranges) const {
     auto &runtime = forward_context.require_runtime();
 
     auto residual = hidden_states;
     auto h = input_layernorm_->forward(runtime, hidden_states);
-    h = self_attn_->forward(positions, h, forward_context);
+    h = self_attn_->forward(positions, h, forward_context, visual_token_ranges);
     h = post_attention_layernorm_->forward(runtime, h);
     h = add_tensors(runtime, residual, h);
 
@@ -322,6 +322,9 @@ infinilm::runtime::Tensor Gemma4TextModel::forward(
         per_layer_inputs = compute_per_layer_inputs_(runtime, input_ids, inputs_embeds);
     }
 
+    const auto *ranges = parsed_config_.vision_bidirectional && input.pixel_values && !input.pixel_values->empty()
+                           ? &input.visual_token_ranges.value()
+                           : nullptr;
     auto hidden_states = std::move(inputs_embeds);
     for (const auto &layer : layers_) {
         std::optional<infinilm::runtime::Tensor> layer_ple;
@@ -331,7 +334,7 @@ infinilm::runtime::Tensor Gemma4TextModel::forward(
                             ->squeeze(2)
                             ->contiguous(runtime);
         }
-        hidden_states = layer->forward(positions, hidden_states, layer_ple, forward_context);
+        hidden_states = layer->forward(positions, hidden_states, layer_ple, forward_context, ranges);
     }
 
     return norm_->forward(runtime, hidden_states);
