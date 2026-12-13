@@ -175,10 +175,19 @@ Gemma4ParsedConfig parse_gemma4_config(const infinilm::config::ModelConfig &mode
     } else if (root.contains("tie_word_embeddings") && !root.at("tie_word_embeddings").is_null()) {
         cfg.tie_word_embeddings = root.at("tie_word_embeddings").get<bool>();
     }
+    if (text.contains("enable_moe_block") && !text.at("enable_moe_block").is_boolean()) {
+        throw std::invalid_argument("Gemma4 enable_moe_block must be boolean");
+    }
     cfg.enable_moe_block = get_bool_or(text, "enable_moe_block", false);
 
     if (cfg.enable_moe_block) {
-        throw std::invalid_argument("Gemma 4 MoE weights require an expert implementation");
+        cfg.num_experts = require_positive_size(text, "num_experts");
+        cfg.top_k_experts = require_positive_size(text, "top_k_experts");
+        cfg.moe_intermediate_size = require_positive_size(text, "moe_intermediate_size");
+        if (cfg.top_k_experts > cfg.num_experts || cfg.num_experts > std::numeric_limits<int32_t>::max()
+            || cfg.moe_intermediate_size > std::numeric_limits<size_t>::max() / 2 / cfg.hidden_size / cfg.num_experts) {
+            throw std::invalid_argument("Invalid Gemma4 expert dimensions or top-k");
+        }
     }
 
     if (text.contains("rope_parameters") && !text.at("rope_parameters").is_null()) {

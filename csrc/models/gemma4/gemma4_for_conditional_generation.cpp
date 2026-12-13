@@ -171,9 +171,6 @@ Gemma4ForConditionalGeneration::Gemma4ForConditionalGeneration(
     backends::AttentionBackend attention_backend,
     const layers::moe::EPConfig &ep_config) {
     infinilm::models::validate_runtime_construction(model_config, runtime, rank_info);
-    if (ep_config.backend != layers::moe::EPBackend::Disabled) {
-        throw std::invalid_argument("Gemma4ForConditionalGeneration: expert parallelism not supported yet");
-    }
     if (rank_info.pp_size != 1 || rank_info.pp_stage != 0) {
         throw std::invalid_argument("Gemma4ForConditionalGeneration: pipeline parallelism not supported yet");
     }
@@ -183,6 +180,16 @@ Gemma4ForConditionalGeneration::Gemma4ForConditionalGeneration(
     try {
         model_config_ = model_config;
         parsed_config_ = parse_gemma4_config(*model_config_);
+        if (ep_config.backend != layers::moe::EPBackend::Disabled) {
+            if (!parsed_config_.enable_moe_block || ep_config.backend != layers::moe::EPBackend::LocalAllReduce
+                || ep_config.ep_size != static_cast<size_t>(rank_info.tp_size)
+                || ep_config.ep_rank != static_cast<size_t>(rank_info.tp_rank)
+                || !ep_config.ep_size || parsed_config_.num_experts % ep_config.ep_size
+                || (ep_config.ep_size > 1 && !rank_info.comm)) {
+                throw std::invalid_argument("Gemma4 requires equally sharded local-allreduce experts on the TP group");
+            }
+            parsed_config_.ep_config = ep_config;
+        }
         if (rank_info.tp_size <= 0 || parsed_config_.num_attention_heads % rank_info.tp_size) {
             throw std::invalid_argument("Gemma4 query heads must be divisible by a positive TP size");
         }

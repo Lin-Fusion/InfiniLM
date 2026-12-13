@@ -31,7 +31,31 @@ int main() {
     assert(config.layers[0].head_dim == 128 && config.layers[0].num_kv_heads == 1);
     assert(config.layers[1].head_dim == 64 && config.layers[1].num_kv_heads == 2);
     assert(config.layers[2].head_dim == 128 && config.layers[2].num_kv_heads == 1);
-    assert(config.hidden_size_per_layer_input == 0);
+    assert(config.hidden_size_per_layer_input == 0 && !config.enable_moe_block);
+    auto routed = text;
+    routed["enable_moe_block"] = true;
+    routed["num_experts"] = 9;
+    routed["top_k_experts"] = 3;
+    routed["moe_intermediate_size"] = 97;
+    const auto moe = parse(routed);
+    assert(moe.enable_moe_block && moe.num_experts == 9 && moe.top_k_experts == 3);
+    assert(moe.moe_intermediate_size == 97 && moe.hidden_size_per_layer_input == 0);
+    assert(moe.layers.front().intermediate_size == config.layers.front().intermediate_size);
+    for (const char *field : {"num_experts", "top_k_experts", "moe_intermediate_size"}) {
+        auto invalid = routed;
+        invalid.erase(field);
+        expect_invalid([&] { parse(invalid); });
+        for (const json &value : json::array({true, 1.5, 0, -1, "1"})) {
+            invalid[field] = value;
+            expect_invalid([&] { parse(invalid); });
+        }
+    }
+    routed["top_k_experts"] = routed["num_experts"];
+    assert(parse(routed).top_k_experts == moe.num_experts);
+    routed["top_k_experts"] = 10;
+    expect_invalid([&] { parse(routed); });
+    routed["enable_moe_block"] = "false";
+    expect_invalid([&] { parse(routed); });
     const auto &kv = config.layers[1];
     assert(kv.kv_shards(1) == 1 && kv.kv_shards(2) == 2 && kv.kv_shards(4) == 2);
     expect_invalid([&] { kv.kv_shards(3); });

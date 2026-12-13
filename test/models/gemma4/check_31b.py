@@ -8,12 +8,44 @@ from pathlib import Path
 from test_e2b_generation import cases
 
 
+def checkpoint_keys(root):
+    from types import SimpleNamespace
+
+    from infinilm.modeling_utils import _remap_gemma4
+    from safetensors import safe_open
+
+    config = json.loads((root / "config.json").read_text())
+    index = root / "model.safetensors.index.json"
+    weight_map = json.loads(index.read_text())["weight_map"] if index.exists() else None
+    files = (
+        set(weight_map.values()) if weight_map is not None else {"model.safetensors"}
+    )
+    keys = set()
+    for name in files:
+        with safe_open(root / name, framework="pt") as shard:
+            if weight_map is not None:
+                assert set(shard.keys()) == {
+                    k for k, file in weight_map.items() if file == name
+                }
+            tensors = {
+                key: SimpleNamespace(shape=shard.get_slice(key).get_shape())
+                for key in shard.keys()
+            }
+        mapped = _remap_gemma4(tensors, config)
+        assert keys.isdisjoint(mapped)
+        keys.update(mapped)
+    return keys
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", required=True, type=Path)
     parser.add_argument("--results", required=True, type=Path)
     parser.add_argument("--reference", action="store_true")
     parser.add_argument("--tp", type=int, default=2)
+    parser.add_argument(
+        "--ep", action="store_true", help="Shard routed experts over the TP group"
+    )
     parser.add_argument("--max-cache-len", type=int, default=4096)
     parser.add_argument("--tokens", type=int, default=64)
     parser.add_argument("--cases", type=int, nargs="+", default=list(range(22)))
@@ -40,6 +72,8 @@ def main():
         model = LLM(
             model_path=str(args.model),
             tensor_parallel_size=args.tp,
+            moe_ep_backend="local_allreduce" if args.ep else "disabled",
+            moe_ep_size=args.tp if args.ep else 1,
             device="metax",
             cache_type="static",
             max_batch_size=1,
@@ -51,10 +85,7 @@ def main():
     failures = []
     try:
         if not args.reference:
-            index = json.loads(
-                (args.model / "model.safetensors.index.json").read_text()
-            )
-            checkpoint = set(index["weight_map"])
+            checkpoint = checkpoint_keys(args.model)
             native = set(model.engine.model_runner.model_engine.state_dict_keyname())
             print(
                 "keys",

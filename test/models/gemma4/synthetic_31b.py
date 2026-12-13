@@ -16,11 +16,12 @@ from test_gemma4_text import infinicore as core
 from transformers import Gemma4Config, Gemma4ForConditionalGeneration
 
 
-def make_model():
+def make_model(**text_overrides):
     cfg = Gemma4Config(
         image_token_id=127,
         audio_config=None,
         text_config=dict(
+            **text_overrides,
             vocab_size=128,
             hidden_size=256,
             intermediate_size=512,
@@ -124,9 +125,9 @@ def device_logits(tensor):
 
 
 @torch.inference_mode()
-def main():
+def main(**text_overrides):
     torch.manual_seed(42)
-    model = make_model()
+    model = make_model(**text_overrides)
     pixels = torch.rand(2, 16, 48)
     samples = [inputs(n, pixels) for n in range(3)]
     weights = {k: v for k, v in model.state_dict().items() if k != "lm_head.weight"}
