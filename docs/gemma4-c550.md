@@ -47,6 +47,10 @@ On C550, using default GEMM for FP32 audio attention reduced E2B audio matches f
 
 Keep StableFp32 for BF16 RMSNorm. Selecting the same reduction from the default provider reduced 31B TP=2 text throughput from 20.97 to 19.91 tokens/s on an exclusive run (original baseline rerun 20.99). This isolates the change to the RMSNorm dispatch experiment. It does not establish a kernel timing difference. Using the previous generic default without the explicit request moved E4B image-003's first differing token from 8 to 1. Both variants were reverted.
 
+Keep Fp32Recompute on text attention until the next flash_attn integration. With default BF16 Softmax, the 31B checkpoint still matched all 29 cases, but the synthetic two-image first token changed from 42 to 16. Both small models dropped from 4/5 to 3/5 exact audio matches. The production path does not allocate a full FP32 text score tensor.
+
+With real E2B audio features, both convolution outputs matched MetaX PyTorch exactly. The first LayerNorm differed from PyTorch in 23 of 5,431,296 BF16 elements (maximum absolute error 0.03125) both before and after moving Welford to the provider. The second LayerNorm matched exactly.
+
 Run `python test/models/gemma4/test_gemma4_text.py --mode trace --model-dir "$MODEL"` for each E2B and E4B checkpoint. Before the first Argmax, the shared layers must receive contiguous single-row hidden states. The trace also checks for CPU operators.
 
 In InfiniOps, run `python -m pytest tests/build_config/test_compilers.py tests/test_generate_wrappers.py`. Set `INFINI_RT_ROOT` for the host policy check. The two device contracts additionally require `INFINI_OPS_INSTALL_PREFIX`, `MACA_PATH` and a MetaX device.
