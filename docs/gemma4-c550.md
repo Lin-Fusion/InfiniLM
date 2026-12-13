@@ -45,6 +45,8 @@ Use identical BF16 checkpoints, device, prompts, static cache and greedy setting
 
 On C550, using default GEMM for FP32 audio attention reduced E2B audio matches from 4/5 to 3/5. The eight-second sample first differed at generated token 31. Restoring full precision recovered the original 58 E2B/E4B sequences, including their existing differences from HF. The upstream static attention backend also uses this public GEMM option.
 
+Keep StableFp32 for BF16 RMSNorm. Selecting the same reduction from the default provider reduced 31B TP=2 text throughput from 20.97 to 19.91 tokens/s on an exclusive run (original baseline rerun 20.99). This isolates the change to the RMSNorm dispatch experiment. It does not establish a kernel timing difference. Using the previous generic default without the explicit request moved E4B image-003's first differing token from 8 to 1. Both variants were reverted.
+
 Run `python test/models/gemma4/test_gemma4_text.py --mode trace --model-dir "$MODEL"` for each E2B and E4B checkpoint. Before the first Argmax, the shared layers must receive contiguous single-row hidden states. The trace also checks for CPU operators.
 
 In InfiniOps, run `python -m pytest tests/build_config/test_compilers.py tests/test_generate_wrappers.py`. Set `INFINI_RT_ROOT` for the host policy check. The two device contracts additionally require `INFINI_OPS_INSTALL_PREFIX`, `MACA_PATH` and a MetaX device.
