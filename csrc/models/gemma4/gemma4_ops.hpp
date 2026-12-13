@@ -62,44 +62,29 @@ inline void softmax(Runtime &rt, const Tensor &scores) {
 }
 
 inline void layer_norm(Runtime &rt, const Tensor &input, const Tensor &weight, float eps, const Tensor &out) {
-    using Op = infini::ops::LayerNorm;
-    using Config = infini::ops::LayerNormConfig;
-    using execution::detail::view;
-    const std::optional<Tensor> bias;
-    const auto welford = automatic<Config>(Config::Reduction::Welford);
-    if (Op::CanMake(welford, view(input), view(weight), view(bias), eps, view(out))) {
-        execution::submit<Op>(rt, execution::RecordingPolicy::DeviceOnly, welford, input, weight, bias, eps, out);
-    } else {
-        run<Op>(rt, input, weight, bias, eps, out);
-    }
+    run<infini::ops::LayerNorm>(rt, input, weight, std::optional<Tensor>{}, eps, out);
 }
 
 inline void convolution_2d(Runtime &rt, const Tensor &input, const Tensor &weight, int64_t step, int64_t pad, const Tensor &out) {
-    using Op = infini::ops::Convolution;
-    using Config = infini::ops::ConvolutionConfig;
-    using execution::detail::view;
-    const std::optional<Tensor> bias;
     const std::vector<int64_t> stride(2, step), padding(2, pad), dilation{1, 1}, output_padding{0, 0};
-    const auto precomp = automatic<Config>(Config::Algorithm::ImplicitPrecompGemm);
-    if (Op::CanMake(precomp, view(input), view(weight), view(bias), stride, padding, dilation, false, output_padding, int64_t{1}, view(out))) {
-        execution::submit<Op>(rt, execution::RecordingPolicy::DeviceOnly, precomp, input, weight, bias, stride, padding, dilation, false, output_padding, int64_t{1}, out);
-    } else {
-        run<Op>(rt, input, weight, bias, stride, padding, dilation, false, output_padding, int64_t{1}, out);
-    }
+    run<infini::ops::Convolution>(rt, input, weight, std::optional<Tensor>{}, stride, padding, dilation, false, output_padding, int64_t{1}, out);
 }
 
 inline Tensor gemm(Runtime &rt, const Tensor &x, const Tensor &w) {
     auto shape = x->shape();
     shape.back() = w->shape().back();
     auto out = Tensor::empty(rt, shape, x->dtype());
-    // Request full FP32 for media attention and pooling when supported.
+    using Op = infini::ops::Gemm;
     using Config = infini::ops::GemmConfig;
-    Config precise{Config::Fp32Precision::FullFp32};
-    precise.set_implementation_index(infini::ops::Config::kAutomaticImplementation);
-    const bool full = x->dtype() == DataType::kFloat32 && infini::ops::Gemm::CanMake(precise, execution::detail::view(x), execution::detail::view(w), execution::detail::view(out));
-    Config config{full ? Config::Fp32Precision::FullFp32 : Config::Fp32Precision::DefaultFast};
-    config.set_implementation_index(infini::ops::Config::kAutomaticImplementation);
-    execution::submit<infini::ops::Gemm>(rt, execution::RecordingPolicy::DeviceOnly, config, x, w, std::optional<Tensor>{}, std::optional<float>{1}, std::optional<float>{0}, std::optional<int>{}, std::optional<int>{}, out);
+    using execution::detail::view;
+    if (x->dtype() == DataType::kFloat32) {
+        const auto precise = automatic<Config>(Config::Fp32Precision::FullFp32);
+        if (Op::CanMake(precise, view(x), view(w), view(out))) {
+            execution::submit<Op>(rt, execution::RecordingPolicy::DeviceOnly, precise, x, w, out);
+            return out;
+        }
+    }
+    run<Op>(rt, x, w, out);
     return out;
 }
 inline Tensor cast(Runtime &rt, const Tensor &x, DataType dtype) {
