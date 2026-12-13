@@ -12,6 +12,7 @@
 #include <base/mul.h>
 #include <base/rms_norm.h>
 #include <base/softmax.h>
+#include <base/sum.h>
 #include <cmath>
 
 namespace infinilm::models::gemma4 {
@@ -154,7 +155,10 @@ Tensor Gemma4VisionEncoder::forward(Runtime &rt, const std::vector<Tensor> &grid
         if (mask) {
             scores = add(rt, scores->view({batch, v.heads * width, width}), mask)->view(scores->shape());
         }
-        softmax(rt, scores);
+        // Eager attention normalizes in FP32, then rounds to the value dtype.
+        scores = cast(rt, scores, DataType::kFloat32);
+        run<infini::ops::Softmax>(rt, scores, int64_t{-1}, std::optional<infini::ops::DataType>{}, scores);
+        scores = cast(rt, scores, values->dtype());
         auto context = gemm(rt, scores, values)->view({batch, v.heads, width, v.head_dim})->permute({0, 2, 1, 3})->contiguous(rt)->view({count, v.heads * v.head_dim});
         hidden = add(rt, hidden, norm(linear(context, "self_attn.o_proj"), "post_attention_layernorm"));
         auto mlp_input = norm(hidden, "pre_feedforward_layernorm");
@@ -164,34 +168,23 @@ Tensor Gemma4VisionEncoder::forward(Runtime &rt, const std::vector<Tensor> &grid
         hidden = add(rt, hidden, norm(linear(product, "mlp.down_proj"), "post_feedforward_layernorm"));
     }
 
-    const auto capacity = width / area;
-    if (v.pool > 1) {
-        // Match HF's FP32 weighted matrix product independently for each grid.
-        auto weights = Tensor::empty(rt, {batch, width, capacity}, DataType::kFloat32);
-        run<infini::ops::Fill>(rt, weights, 0., weights);
-        using runtime::Stride;
-        for (size_t i = 0; i < batch; ++i) {
-            const auto rows = grids[i]->size(0), cols = grids[i]->size(1);
-            auto selected = weights->narrow({{0, i, 1}})->as_strided({rows / v.pool, cols / v.pool, v.pool, v.pool}, {Stride(cols * v.pool * capacity + cols / v.pool), Stride(v.pool * capacity + 1), Stride(cols * capacity), Stride(capacity)});
-            run<infini::ops::Fill>(rt, selected, 1.0 / area, selected);
-        }
-        auto patches = cast(rt, hidden, DataType::kFloat32)->view({batch, width, v.hidden});
-        hidden = gemm(rt, weights->permute({0, 2, 1}), patches)->view({batch * capacity, v.hidden});
+    // Pool the valid raster of each image. Padding contributes no patches.
+    auto pooled = Tensor::empty(rt, {tokens, v.hidden}, DataType::kFloat32);
+    size_t offset = 0;
+    for (size_t i = 0; i < batch; ++i) {
+        const auto rows = grids[i]->size(0), cols = grids[i]->size(1);
+        const auto length = rows * cols / area;
+        auto patches = hidden->narrow({{0, i * width, rows * cols}});
+        auto blocks = patches->view({rows / v.pool, v.pool, cols / v.pool, v.pool, v.hidden})
+                          ->permute({0, 2, 1, 3, 4})
+                          ->contiguous(rt)
+                          ->view({length, area, v.hidden});
+        auto scaled = multiply(rt, cast(rt, blocks, DataType::kFloat32), 1.0 / area);
+        auto out = pooled->narrow({{0, offset, length}});
+        run<infini::ops::Sum>(rt, scaled, std::optional<std::vector<int64_t>>{{1}}, false, std::optional<infini::ops::DataType>{}, out);
+        offset += length;
     }
-    // Discard per-image padding before standardization and projection.
-    if (batch == 1) {
-        hidden = hidden->narrow({{0, 0, tokens}});
-    } else if (tokens < batch * capacity) {
-        auto packed = Tensor::empty(rt, {tokens, v.hidden}, hidden->dtype());
-        size_t offset = 0;
-        for (size_t i = 0; i < batch; ++i) {
-            const auto length = positions[i]->size(1) / area;
-            packed->narrow({{0, offset, length}})->copy_from(rt, hidden->narrow({{0, i * capacity, length}}));
-            offset += length;
-        }
-        hidden = packed;
-    }
-    hidden = cast(rt, hidden, dtype);
+    hidden = cast(rt, pooled, dtype);
     hidden = multiply(rt, cast(rt, hidden, DataType::kFloat32), std::sqrt(static_cast<double>(v.hidden)));
     if (v.standardize) {
         hidden = multiply(rt, add(rt, hidden, cast(rt, weight("std_bias"), DataType::kFloat32), -1.), cast(rt, weight("std_scale"), DataType::kFloat32));

@@ -64,27 +64,36 @@ def make_model():
     return Gemma4ForConditionalGeneration(cfg).bfloat16().eval()
 
 
-def inputs(count, pixels):
+def inputs(lengths, pixels):
+    # HF pads both images to 16 patches. Native input carries only valid grids.
+    count = len(lengths)
     ids = [2, 7]
     ranges = []
-    for i in range(count):
-        ranges.extend([len(ids), len(ids) + 4])
-        ids.extend([127] * 4 + [10 + i])
+    for i, patches in enumerate(lengths):
+        tokens = patches // 4
+        ranges.extend([len(ids), len(ids) + tokens])
+        ids.extend([127] * tokens + [10 + i])
     ids.extend([15, 18, 27])
     x = torch.tensor([ids])
     hf = {"input_ids": x}
     native = {}
     if count:
         xy = torch.tensor([[i % 4, i // 4] for i in range(16)])
+        positions = xy.repeat(count, 1, 1)
+        for i, length in enumerate(lengths):
+            positions[i, length:] = -1
         hf.update(
             pixel_values=pixels[:count],
-            image_position_ids=xy.repeat(count, 1, 1),
+            image_position_ids=positions,
             mm_token_type_ids=(x == 127).long(),
         )
         native.update(
-            pixel_values=[core.from_torch(p.reshape(4, 4, -1)) for p in pixels[:count]],
+            pixel_values=[
+                core.from_torch(pixels[i, :length].reshape(-1, 4, pixels.shape[-1]))
+                for i, length in enumerate(lengths)
+            ],
             image_position_ids=[
-                core.from_torch(xy.T.contiguous()) for _ in range(count)
+                core.from_torch(xy[:length].T.contiguous()) for length in lengths
             ],
             visual_token_ranges=ranges,
         )
@@ -128,7 +137,10 @@ def main():
     torch.manual_seed(42)
     model = make_model()
     pixels = torch.rand(2, 16, 48)
-    samples = [inputs(n, pixels) for n in range(3)]
+    grids = [(), (16,), (16, 16)]
+    samples = [inputs(lengths, pixels) for lengths in grids]
+    # A rectangular second image exercises padding removal and pool offsets.
+    ragged_hf, ragged_native = inputs((16, 8), pixels)
     weights = {k: v for k, v in model.state_dict().items() if k != "lm_head.weight"}
     # Match the real BF16 checkpoint loader. Module.bfloat16() alone also
     # rounds non-persistent RoPE frequencies that HF initializes in FP32.
@@ -157,6 +169,9 @@ def main():
         expected.append(logits + [out.logits.float()])
         tokens = model.generate(**hf, do_sample=False, max_new_tokens=8, use_cache=True)
         generated.append(tokens[0, hf["input_ids"].shape[1] :].tolist())
+    ragged_ref = model(
+        **{k: v.to("cuda:0") for k, v in ragged_hf.items()}, use_cache=False
+    ).logits.float()
     config = model.config.to_dict()
     config["architectures"] = ["Gemma4ForConditionalGeneration"]
     config["dtype"] = "bfloat16"
@@ -213,14 +228,22 @@ def main():
                         tokens.append(int(device_logits(result["logits"]).argmax()))
                     print("greedy", count, tokens, generated[count], flush=True)
                     assert tokens == generated[count]
-                if count == 2:
+                if len(grids[count]) == 2:
                     changed = pixels.clone()
                     changed[1] = 1 - changed[1]
                     other = device_logits(
-                        engine.forward_raw(**inputs(2, changed)[1])["logits"]
+                        engine.forward_raw(**inputs(grids[count], changed)[1])["logits"]
                     )
                     assert torch.equal(actual[:, :7], other[:, :7])
                     assert not torch.equal(actual[:, 7:], other[:, 7:])
+                    if depth == 6:
+                        ragged = device_logits(
+                            engine.forward_raw(**ragged_native)["logits"]
+                        )
+                        torch.testing.assert_close(
+                            ragged, ragged_ref, atol=0.15, rtol=0.05
+                        )
+                        assert torch.equal(actual[:, :7], ragged[:, :7])
             del engine
 
 
