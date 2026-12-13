@@ -1347,6 +1347,82 @@ def _gemma4_cfg_get(cfg, key, default=None):
     return default if val is None else val
 
 
+def _gemma4_layer_index(token, depth, key):
+    if token.isascii() and token.isdigit() and len(token) <= len(str(depth)):
+        index = int(token)
+        if str(index) == token and index < depth:
+            return index
+    raise ValueError(f"Invalid Gemma4 layer index in {key}")
+
+
+def _remap_gemma4_experts(state_dict, text_cfg):
+    """Map HF's packed expert bank and branch norms without slicing shared MLP weights."""
+    enabled = (
+        text_cfg.get("enable_moe_block", False)
+        if isinstance(text_cfg, dict)
+        else getattr(text_cfg, "enable_moe_block", False)
+    )
+    if not isinstance(enabled, bool):
+        raise ValueError("Gemma4 enable_moe_block must be boolean")
+    shapes = {}
+    depth = _gemma4_cfg_get(text_cfg, "num_hidden_layers")
+    if enabled:
+        hidden, experts, width, top_k = (
+            _gemma4_cfg_get(text_cfg, key)
+            for key in (
+                "hidden_size",
+                "num_experts",
+                "moe_intermediate_size",
+                "top_k_experts",
+            )
+        )
+        if (
+            any(
+                type(v) is not int or v <= 0
+                for v in (depth, hidden, experts, width, top_k)
+            )
+            or top_k > experts
+        ):
+            raise ValueError("Invalid Gemma4 expert configuration")
+        shapes = {
+            "experts.gate_up_proj": (experts, 2 * width, hidden),
+            "experts.down_proj": (experts, hidden, width),
+            "router.proj.weight": (experts, hidden),
+            "router.scale": (hidden,),
+            "router.per_expert_scale": (experts,),
+            "pre_feedforward_layernorm_2.weight": (hidden,),
+            "post_feedforward_layernorm_1.weight": (hidden,),
+            "post_feedforward_layernorm_2.weight": (hidden,),
+        }
+
+    result = {}
+    for key, value in state_dict.items():
+        target = key
+        if key.startswith("model.language_model.layers."):
+            parts = key.split(".", 4)
+            suffix = parts[-1]
+            if suffix.startswith(
+                (
+                    "experts.",
+                    "router.",
+                    "moe.",
+                    "pre_feedforward_layernorm_",
+                    "post_feedforward_layernorm_",
+                )
+            ):
+                if suffix not in shapes:
+                    raise ValueError(f"Unexpected Gemma4 expert weight {key}")
+                layer = _gemma4_layer_index(parts[3], depth, key)
+                actual = tuple(value.shape)
+                if actual != shapes[suffix]:
+                    raise ValueError(
+                        f"Invalid shape for {key}, expected {shapes[suffix]}, actual {actual}"
+                    )
+                target = f"model.language_model.layers.{layer}.moe.{suffix}"
+        result[target] = value
+    return result
+
+
 def _remap_gemma4(state_dict, config=None, defer_tie: bool = False):
     """Bind text and media checkpoint keys to their native modules."""
     text_cfg = _resolve_gemma4_text_config(config)
@@ -1355,7 +1431,7 @@ def _remap_gemma4(state_dict, config=None, defer_tie: bool = False):
     num_kv_shared = _gemma4_cfg_get(text_cfg, "num_kv_shared_layers", 0)
     if type(num_kv_shared) is not int or num_kv_shared < 0:
         raise ValueError("Gemma4 num_kv_shared_layers must be a nonnegative integer")
-    remapped = dict(state_dict)
+    remapped = _remap_gemma4_experts(state_dict, text_cfg)
     if num_kv_shared:
         depth = _gemma4_cfg_get(text_cfg, "num_hidden_layers")
         if type(depth) is not int or not num_kv_shared < depth:
@@ -1369,9 +1445,8 @@ def _remap_gemma4(state_dict, config=None, defer_tie: bool = False):
             parts = key.split(".", 5)
             if len(parts) != 6 or parts[4] != "self_attn":
                 continue
-            if not parts[3].isdecimal() or int(parts[3]) >= depth:
-                raise ValueError(f"Invalid Gemma4 layer index in {key}")
-            if int(parts[3]) >= first_shared and parts[5] in {
+            layer = _gemma4_layer_index(parts[3], depth, key)
+            if layer >= first_shared and parts[5] in {
                 "k_proj.weight",
                 "v_proj.weight",
                 "k_norm.weight",

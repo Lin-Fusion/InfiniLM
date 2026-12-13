@@ -2,6 +2,7 @@
 
 #include "../../backends/attention_backends.hpp"
 #include "../../config/model_config.hpp"
+#include "../../layers/moe/ep/ep_config.hpp"
 #include "runtime/dtype.hpp"
 #include <cstddef>
 #include <cstdint>
@@ -82,6 +83,10 @@ struct Gemma4ParsedConfig {
     std::optional<double> final_logit_softcapping;
     bool tie_word_embeddings{true};
     bool enable_moe_block{false};
+    size_t num_experts{0};
+    size_t top_k_experts{0};
+    size_t moe_intermediate_size{0};
+    layers::moe::EPConfig ep_config;
 
     double sliding_rope_theta{10000.0};
     double full_rope_theta{1000000.0};

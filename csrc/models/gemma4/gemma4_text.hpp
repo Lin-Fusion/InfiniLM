@@ -10,6 +10,7 @@
 #include "../infinilm_model.hpp"
 #include "gemma4_attention.hpp"
 #include "gemma4_config.hpp"
+#include "gemma4_moe.hpp"
 #include "runtime/tensor.hpp"
 #include <cstddef>
 #include <memory>
@@ -71,6 +72,7 @@ private:
 
     std::shared_ptr<Gemma4TextAttention> self_attn_;
     std::shared_ptr<Gemma4TextMLP> mlp_;
+    std::shared_ptr<Gemma4MoE> moe_;
 
     std::shared_ptr<infinilm::layers::linear::ReplicatedLinear> per_layer_input_gate_;
     std::shared_ptr<infinilm::layers::linear::ReplicatedLinear> per_layer_projection_;

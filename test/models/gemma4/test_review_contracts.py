@@ -39,7 +39,7 @@ def test_shared_filter_and_tied_head(defer):
     cfg = {"num_hidden_layers": 2, "num_kv_shared_layers": 1}
     assert _remap_gemma4(state, {"text_config": cfg}, defer) == {key.format(0): 1}
     assert _remap_gemma4(state, {"tie_word_embeddings": False}, defer) == state
-    for idx in ("-1", "bad", "2"):
+    for idx in ("-1", "bad", "2", "01", "\u0661", "1" * 5000):
         with pytest.raises(ValueError):
             _remap_gemma4({key.format(idx): 1}, cfg)
 

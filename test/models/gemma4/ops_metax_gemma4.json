@@ -199,7 +199,9 @@
     ]
   },
   "take": {
-    "public_api_only": true
+    "implementations": [
+      0
+    ]
   },
   "top_k_top_p_sampling_from_logits": {
     "public_api_only": true
@@ -208,7 +210,9 @@
     "public_api_only": true
   },
   "topk_softmax": {
-    "public_api_only": true
+    "implementations": [
+      0
+    ]
   },
   "trans_matmul_weight_nz": {
     "public_api_only": true

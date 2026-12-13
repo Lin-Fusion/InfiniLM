@@ -1,6 +1,6 @@
-# Gemma 4 E2B on MetaX C550
+# Gemma 4 on MetaX C550
 
-The tested configuration uses BF16, a single C550, static attention, batch size one and greedy generation. The text engine reads the Gemma 4 text configuration from the checkpoint. E4B and 31B require independent correctness runs. The MoE decoder and the separate Unified architecture are outside this implementation.
+The tested configuration uses BF16, a single C550, static attention, batch size one and greedy generation. The text engine reads the Gemma 4 text configuration from the checkpoint. The decoder selects dense or routed FFNs from text_config. Validate each checkpoint independently. Unified is a separate architecture.
 
 ## Computation and reference semantics
 
@@ -16,6 +16,30 @@ The reference is Transformers 5.24.1, in `src/transformers/models/gemma4/modelin
 | Input merge | Gemma4Model.forward | Ordered soft-token spans in the prefill row and BF16 [span length,H] features. | The worker copies device features directly into their embedding slices before the PLE projection. It checks shape, dtype, device and bounds. |
 
 In python/infinilm/modeling_utils.py, _remap_gemma4 removes redundant shared K/V weights and the tied output head. The C++ head uses the embedding directly. gemma4_for_conditional_generation.cpp allocates StaticKVCache tensors only for producer layers. Native weight finalization includes each configured tower and projector. Diagnostics use host-side reads to compare final results. The model's device paths use the C550.
+
+## Routed feed-forward blocks
+
+The reference is Transformers 5.24.1 in `src/transformers/models/gemma4/modeling_gemma4.py` for the decoder and router, and `src/transformers/integrations/moe.py` for batched expert accumulation. Let T be flattened token count, H the hidden size, E the routed expert count, K the selected count and I the expert intermediate width.
+
+| Native path | Reference | Inputs | Outputs and contract |
+|---|---|---|---|
+| Gemma4MoE::forward | Gemma4TextRouter.forward | BF16 residual [T,H], scale [H], projection [E,H], expert scale [E] | Scale-free RMSNorm, feature scaling and H^(-1/2), BF16 projection, FP32 softmax. TopkSoftmax returns normalized FP32 [T,K] weights and int64 [T,K] IDs. Take applies expert scales after normalization. Equal scores use the provider tie order. |
+| Gemma4MoE::experts | Gemma4TextExperts.forward and batched_mm_experts_forward | Separately normalized BF16 [T,H], selected IDs and weights, BF16 gate/up [E,2I,H] and down [E,H,I] | Embedding selects contiguous matrix tiles on device. Gemm, tanh GELU and Mul compute the gated FFN. FP32 weighting and Sum over K precede conversion to BF16 [T,H]. |
+| Gemma4TextDecoderLayer::forward | Gemma4TextDecoderLayer.forward | Shared MLP output and routed residual input [B,S,H] | Separate post norms for shared and routed outputs, then addition, common post norm and residual. The shared MLP runs once outside routing. |
+| _remap_gemma4_experts | Gemma4TextExperts and Gemma4TextRouter state dict | Layer-scoped packed weights, scales and branch norms | Prefix routed parameters and branch norms with `moe.`, preserve shared `mlp.` keys and packed layout. Require canonical ASCII decimal layer indices in range for expert remapping and shared K/V filtering. Shape errors include the key and both expected and actual dimensions. Reject expert weights in dense mode. Native finalization checks missing and unexpected keys. |
+
+The native weight store keeps each rank's packed expert bank resident across prefill and decode. Each layer caches the device tile offsets and, for local-allreduce, the global-to-local expert index and ownership mask. The gather batch uses the packed weight element size and matrix dimensions to target a 256 MiB gate/up temporary, with a minimum of one token per batch. Routing uses the pre-MLP residual at every step. Tokens do not reuse an earlier routing decision. Attention uses the standard StaticKVCache.
+
+The local-allreduce backend requires equal expert partitions on the TP group. Every rank computes global routing. Take maps each global ID to a local index and an integer ownership bit. Remote slots still execute a placeholder at local index zero. Before FP32 weighting, Mul selects row numbers (1 through the current route count for owned slots, 0 otherwise). Embedding gathers from the down projections prefixed by a Fill-created zero row. Remote NaN or infinite placeholder outputs cannot enter the weighted sum. The one-based row table is cached per layer up to the gather batch limit. EP=1 bypasses this selection. Reduce the routed FP32 sum before applying the routed post norm. Other EP backends and invalid placements fail at construction. Validate multi-rank execution separately.
+
+Use the operator selection in `test/models/gemma4/ops_metax_gemma4.json`, including Take and TopkSoftmax. Run `GEMMA4_METAX=1 GEMMA4_MOE_MODEL="$MODEL" python -m pytest -q test/models/gemma4/test_moe.py` for packed checkpoint validation and a synthetic C550 comparison covering text, one image, two images, every decoder prefix and greedy decode. The same pytest entry compiles test_moe_device.cpp against the installed runtime and built extension. The fixture checks per-channel contributions, a gather batch boundary, FP32 and BF16 layers, and two logical expert placements with one-member collectives. It does not test transport between cards. Full checkpoint generation and throughput require separate runs with the original depth and weights.
+
+For the full BF16 checkpoint, use the shared text and image regression driver in separate processes. Run the reference on a device with enough memory for all weights. The native single-device run uses `--tp 1`. To exercise expert parallelism on two devices, replace that option with `--tp 2 --ep`. Compare both runs against the same reference. This regression suite is independent of the official benchmark.
+
+~~~bash
+python test/models/gemma4/check_31b.py --model "$MODEL" --results "$RESULTS" --reference --tokens 128
+python test/models/gemma4/check_31b.py --model "$MODEL" --results "$RESULTS" --tp 1 --tokens 128
+~~~
 
 ## C550 provider interfaces
 

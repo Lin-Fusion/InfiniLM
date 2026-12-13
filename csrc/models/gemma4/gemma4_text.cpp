@@ -155,6 +155,9 @@ Gemma4TextDecoderLayer::Gemma4TextDecoderLayer(infinilm::runtime::Runtime &runti
     mlp_ = this->bind_child(
         "mlp",
         std::make_shared<Gemma4TextMLP>(runtime, hidden, spec.intermediate_size, dtype, rank_info));
+    if (parsed_config.enable_moe_block) {
+        moe_ = bind_child("moe", std::make_shared<Gemma4MoE>(runtime, parsed_config, rank_info, dtype));
+    }
 
     if (has_ple_) {
         const size_t ple_dim = parsed_config.hidden_size_per_layer_input;
@@ -194,6 +197,9 @@ infinilm::runtime::Tensor Gemma4TextDecoderLayer::forward(
     residual = h;
     auto mlp_in = model_ops::rms_norm(runtime, *pre_feedforward_layernorm_, h);
     auto mlp_out = mlp_->forward(runtime, mlp_in);
+    if (moe_) {
+        mlp_out = moe_->forward(runtime, residual, mlp_out);
+    }
     mlp_out = model_ops::rms_norm(runtime, *post_feedforward_layernorm_, mlp_out);
     h = add_tensors(runtime, residual, mlp_out);
 
